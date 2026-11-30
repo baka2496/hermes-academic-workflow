@@ -352,8 +352,9 @@ def _run_sis(config,sub_args,*,run=None,timeout=180):
         out=done.stdout.decode('utf-8','replace') if isinstance(done.stdout,bytes) else str(done.stdout or '')
         err=done.stderr.decode('utf-8','replace') if isinstance(done.stderr,bytes) else str(done.stderr or '')
         if code:
-            detail=(err or out).strip().splitlines()[-1] if (err or out).strip() else ('exit '+str(code))
-            auth_hint='（若尚未登入或權杖過期，請在電腦終端機執行 fjusis login）' if re.search(r'尚未登入|過期|失效|RefreshToken|401',detail,re.I) else ''
+            full_err=(err or out).strip()
+            detail=full_err.splitlines()[-1] if full_err else ('exit '+str(code))
+            auth_hint='（若尚未登入或權杖過期，請在電腦終端機執行 fjusis login）' if re.search(r'尚未登入|過期|失效|RefreshToken|\b401\b|unauthorized|not logged in|token expired',full_err,re.I) else ''
             return None,dict(error='sis_failed',text='⚠️ 學生資訊平台操作失敗：'+detail+auth_hint,files=[])
         return json.loads(out),None
     except Exception as exc:

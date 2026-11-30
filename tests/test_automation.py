@@ -1049,6 +1049,12 @@ class TranscriptTests(unittest.TestCase):
         fail=brief.transcript(config,workflow,'',run=lambda a:Done(1,err='錯誤：尚未登入'.encode('utf-8')))
         self.assertEqual(fail['error'],'sis_failed')
         self.assertIn('fjusis login',fail['text'])
+        fail_ref=brief.transcript(config,workflow,'',run=lambda a:Done(1,err='RefreshToken 失效\nRequest failed'.encode('utf-8')))
+        self.assertIn('fjusis login',fail_ref['text'])
+        fail_other=brief.transcript(config,workflow,'',run=lambda a:Done(1,err='錯誤：查無假單流程設定 (code 1401)'.encode('utf-8')))
+        self.assertNotIn('fjusis login',fail_other['text'])
+        fail_empty=brief.transcript(config,workflow,'',run=lambda a:Done(1,err=b''))
+        self.assertNotIn('fjusis login',fail_empty['text'])
 
     def test_transcript_question_triggers_academic_rule(self):
         import plugin
