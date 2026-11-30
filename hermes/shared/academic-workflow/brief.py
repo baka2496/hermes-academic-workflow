@@ -451,7 +451,7 @@ def sis_query(config,workflow,kind='',query='',*,run=None):
     return dict(error='unknown_sis_kind',text='請指定要查詢的項目：registration（註冊狀況）、courses（開課／通識）、leave（請假紀錄與統計）。')
 
 
-LEAVE_DRAFT_NOTE='⚠️ 只存成請假草稿，還沒正式送出：請到輔大學生資訊平台確認內容與勾選課程後再按送出。'
+LEAVE_DRAFT_NOTE='⚠️ 目前為假單暫存草稿，尚未正式送出（輔大網頁不顯示未送出的暫存草稿）。請核對上述日期、節次與已勾選課程；若正確，直接回覆「確認送出」我就幫你正式送審。'
 
 
 def leave_draft(config,workflow,*,leave_type='病假',begin_date='',end_date='',begin_section='',end_section='',reason='',paths=None,roots=(),run=None):
@@ -459,7 +459,7 @@ def leave_draft(config,workflow,*,leave_type='病假',begin_date='',end_date='',
     sys.path.insert(0,str(Path(__file__).parent))
     import vision
     if not (begin_date and begin_section and end_section):
-        return dict(error='missing_fields',text='建立請假草稿需要：開始日期（YYYY-MM-DD）、開始節次、結束節次。')
+        return dict(error='missing_fields',text='建立請假草稿需要：開始日期（YYYY-MM-DD）、開始節次或時間、結束節次或時間。')
     end_date=end_date or begin_date
     clean_paths=[p for p in (paths or []) if p]
     bad=[p for p in clean_paths if not vision.allowed(p,roots) and not allowed_file(p,roots)]
@@ -467,18 +467,34 @@ def leave_draft(config,workflow,*,leave_type='病假',begin_date='',end_date='',
         return dict(error='file_not_allowed',text='只能附上本人剛傳給機器人的證明照片或檔案：'+'、'.join(Path(p).name for p in bad))
     args=['leave','draft','--type',str(leave_type or '病假'),
           '--begin-date',str(begin_date),'--end-date',str(end_date),
-          '--begin-section',str(begin_section),'--end-section',str(end_section),'--json']
-    if reason:args+=['--reason',str(reason)]
+          '--begin-section',str(begin_section),'--end-section',str(end_section),
+          '--reason',str(reason or leave_type or '請假'),'--json']
     for p in clean_paths:args+=['--file',str(p)]
     payload,err=_run_sis(config,args,run=run)
     if err:return err
+    b_lbl=payload.get('beginSectLabel') or begin_section
+    e_lbl=payload.get('endSectLabel') or end_section
+    names='、'.join(payload.get('selected_course_names') or [])
+    course_info=str(payload.get('selected_courses',0))+' 堂'+('（'+names+'）' if names else '')
     lines=[
-        '✅ 已建立請假草稿 #'+str(payload.get('leaveApplySn',''))+'（'+str(payload.get('leave_type',leave_type))+'，'+str(begin_date)+' 第 '+str(begin_section)+'–'+str(end_section)+' 節）',
-        '已勾選課程：'+str(payload.get('selected_courses',0))+' 堂｜佐證附件：'+str(payload.get('attachments',0))+' 份',
+        '✅ 已建立請假暫存草稿 #'+str(payload.get('leaveApplySn',''))+'（'+str(payload.get('leave_type',leave_type))+'，'+str(begin_date)+' '+str(b_lbl)+'–'+str(e_lbl)+'）',
+        '已勾選課程：'+course_info+'｜佐證附件：'+str(payload.get('attachments',0))+' 份',
         LEAVE_DRAFT_NOTE,
     ]
-    if payload.get('portal_url'):lines.append(payload['portal_url'])
     return dict(text='\n'.join(lines),draft=payload,submitted=False)
+
+
+def leave_confirm(config,workflow,sn,*,run=None):
+    """Explicitly confirm and submit a previously created leave draft after owner approval."""
+    sn_str=re.sub(r'\D','',str(sn or ''))
+    if not sn_str:
+        return dict(error='missing_sn',text='請提供要正式送出的假單編號（例如 302352）。')
+    payload,err=_run_sis(config,['leave','confirm',sn_str,'--yes','--json'],run=run)
+    if err:return err
+    return dict(
+        text='✅ 假單 #'+sn_str+' 已正式送出審核！現在點開請假列表就能看到進度：\nhttps://sis.fju.edu.tw/#/leave/leaveList',
+        confirmed=True,sn=int(sn_str),result=payload,
+    )
 
 
 GMAIL_DRAFT_NOTE='⚠️ 已存入你的 Gmail 草稿匣，還沒寄出：請打開 Gmail「草稿」確認收件人、內文與附件後再自行按傳送。'

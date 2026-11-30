@@ -1081,10 +1081,13 @@ class TranscriptTests(unittest.TestCase):
         outside=root/'secret.jpg';outside.write_bytes(b'\xff\xd8\xff')
         blocked=brief.leave_draft(config,workflow,begin_date='2026-11-25',begin_section='1',end_section='2',paths=[str(outside)],roots=[root/'profiles/commander/cache'],run=fake_run)
         self.assertEqual(blocked['error'],'file_not_allowed')
-        ok=brief.leave_draft(config,workflow,leave_type='病假',begin_date='2026-11-25',begin_section='1',end_section='2',reason='發燒',paths=[str(proof)],roots=[root/'profiles/commander/cache'],run=fake_run)
+        ok=brief.leave_draft(config,workflow,leave_type='病假',begin_date='2026-11-25',begin_section='15:40',end_section='17:30',reason='發燒',paths=[str(proof)],roots=[root/'profiles/commander/cache'],run=fake_run)
         self.assertFalse(ok['submitted'])
-        self.assertIn('還沒正式送出',ok['text'])
+        self.assertIn('尚未正式送出',ok['text'])
         self.assertIn('888',ok['text'])
+        cf=brief.leave_confirm(config,workflow,'888',run=lambda a:Done(0,json.dumps({'confirmed':True,'sn':888}).encode('utf-8')))
+        self.assertTrue(cf['confirmed'])
+        self.assertIn('leaveList',cf['text'])
 
 
 class ContactLookupTests(unittest.TestCase):

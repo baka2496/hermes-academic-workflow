@@ -35,8 +35,8 @@ COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼
              '要歷年成績單或學期數位成績單時用 action=transcript（text 可填指定學期或「不含排名」，不填則下載全部學期），'
              '要數位在學證明時用 action=enrollment（text 可填「英文」或學期），照它回的 files 每個檔案一行寫 MEDIA:路徑傳給本人；失敗就照實回報。'
              '查當學期註冊狀況、全校開課／通識課程或請假紀錄統計時用 action=sis（key=registration|courses|leave，text=關鍵字）。'
-             '要建立請假草稿時用 action=leave_draft（帶 begin_date、end_date、begin_section、end_section、leave_type、text=事由、files=證明圖片路徑），'
-             '它只存請假草稿，絕不自動送出，回覆一定要講「還沒正式送出，請到學生資訊平台確認後送出」。'
+             '要建立請假草稿時用 action=leave_draft（帶 begin_date、end_date、begin_section、end_section［可直接填時間如 15:40/17:30 或節次如 7/8］、leave_type、text=事由、files=證明圖片路徑），'
+             '它只存暫存草稿並自動勾選該時段課程，絕不自動送出；回覆時列出假單編號、節次與已勾選課程，請本人回覆「確認送出」後再用 action=leave_confirm（key=假單編號）正式送出（絕不提供會 404 的 leaveListUpdate/編號 連結）。'
              '使用者要把信件或成績單／附件「存到 Gmail 草稿」時，一定要呼叫 action=mail_draft（帶 to=收件人Email、subject=主旨、text=內文、files=附件路徑）真正寫入 Gmail 草稿匣，'
              'mail_draft 會自動無損合併多個大 PDF，直接把 transcript 回傳的檔案路徑放進 files 即可，絕對不要開 terminal 自己合併 PDF 或自己上網爬 Email；'
              '絕不能只在聊天室打一段「【信件草稿】」就說已存到草稿；存完提醒本人打開 Gmail 草稿匣確認後再自行寄出。'
@@ -162,6 +162,16 @@ def register(ctx):
                     end_section=args.get('end_section') or '',
                     reason=args.get('text') or '',
                     paths=files,roots=image_roots)
+            elif action=='leave_confirm':
+                import brief
+                active_session,turn_id=current_tool_identity()
+                with lock:
+                    record=human_turns.get((session_id,turn_id)) if session_id==active_session else None
+                    original=record[0] if record and time.monotonic()-record[1]<=21600 else ''
+                if not re.search(r'確認|送出|確定|好|對|yes|ok',original,re.I):
+                    result=dict(error='confirmation_required',text='正式送出假單需要本人在本輪對話中明確回覆「確認送出」。')
+                else:
+                    result=brief.leave_confirm(config,workflow,args.get('key') or args.get('task_id') or args.get('text') or '')
             elif action=='mail_draft':
                 import brief
                 files=args.get('files') or []
@@ -206,7 +216,7 @@ def register(ctx):
     ctx.register_tool(name='academic_workflow',toolset='skills',schema={
         'name':'academic_workflow','description':'brief=近況完整清單（學業＋旅遊，手機排版，照貼不刪）；course=某門課（key=課名）的最新公告與待辦，含上課地點與附件檔名；attachment=下載某門課作業／公告的附件（key=課名，text=作業或公告名稱），回 files 路徑，用 MEDIA:路徑傳給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假草稿（只存草稿不自動送出，可附本人傳的證明照片）；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
-            'action':{'type':'string','enum':['brief','course','attachment','draft','transcript','enrollment','sis','contact','leave_draft','mail_draft','status','source','capture','submit']},'key':{'type':'string'},
+            'action':{'type':'string','enum':['brief','course','attachment','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},'key':{'type':'string'},
             'files':{'type':'array','items':{'type':'string'},'description':'draft/leave_draft/mail_draft：要附加的本機檔案路徑'},
             'text':{'type':'string','description':'capture：原文；attachment：作業名；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
             'to':{'type':'string','description':'mail_draft：收件人 Email 地址'},
