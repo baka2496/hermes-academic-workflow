@@ -137,8 +137,9 @@ def build(config,workflow,*,now=None,days=14):
     if undated:extra.append(str(undated)+' 項日期待確認')
     if extra:lines.append('＋另有 '+'、'.join(extra))
     if any(x['tentative'] for x in items):lines.append('＊日期由公告推導，待核對')
-    found=[]
-    if config.get('include_trips'):
+    include_trips=bool(config.get('include_trips'))
+    found=None
+    if include_trips:
         trip_path=config.get('trip_opportunities') or str(Path(config.get('hermes_root',''))/'shared/travel-workflow/opportunities.json')
         found=trips(trip_path,clock)
         lines.append('🧳 旅遊')
@@ -149,7 +150,7 @@ def build(config,workflow,*,now=None,days=14):
                 lines.append('  '+x['when']+'｜'+x['status']+('｜⚠️紀錄矛盾：'+'、'.join(x['problems']) if x['problems'] else ''))
             if not found:lines.append('• 沒有進行中的旅遊')
     return dict(text='\n'.join(lines),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
-        academic_later=later,academic_undated=undated,trips=found,generated_at=clock.isoformat(timespec='minutes'))
+        academic_later=later,academic_undated=undated,trips=found,trips_enabled=include_trips,generated_at=clock.isoformat(timespec='minutes'))
 
 
 def bare(name):

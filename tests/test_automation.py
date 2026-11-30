@@ -441,8 +441,10 @@ class BriefTests(unittest.TestCase):
         workflow=type('W',(),{'agenda':lambda self,now=None:[]})()
         text=brief.build({'trip_opportunities':'Z:/nope.json','include_trips':True},workflow,now=self.NOW)['text']
         self.assertIn('未確認',text)
-        default_text=brief.build({'trip_opportunities':'Z:/nope.json'},workflow,now=self.NOW)['text']
-        self.assertNotIn('旅遊',default_text)
+        default_res=brief.build({'trip_opportunities':'Z:/nope.json'},workflow,now=self.NOW)
+        self.assertNotIn('旅遊',default_res['text'])
+        self.assertIsNone(default_res['trips'])
+        self.assertFalse(default_res['trips_enabled'])
 
 
 class ScheduledDeliveryTests(unittest.TestCase):
@@ -509,6 +511,7 @@ class StatusQuestionTests(unittest.TestCase):
         hook=ctx.hooks['pre_tool_call']
         self.assertEqual(hook(tool_name='read_file',args={'path':'C:/Users/x/hermes/shared/travel-workflow/opportunities.json'})['action'],'block')
         self.assertEqual(hook(tool_name='read_file',args={'path':'C:/Users/x/hermes/profiles/trip/SOUL.md'})['action'],'block')
+        self.assertEqual(hook(tool_name='read_file',args={'path':r'C:\Users\x\hermes\profiles\trip\SOUL.md'})['action'],'block')
 
 
 class DigestOrderTests(unittest.TestCase):

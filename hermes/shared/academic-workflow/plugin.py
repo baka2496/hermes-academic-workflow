@@ -45,7 +45,7 @@ COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼
 # minutes, reading another profile's auth.json. Commander never needs credential files.
 SECRET_PATH=re.compile(r'auth\.json|\.env\b|credentials|secrets?\.(json|ya?ml|txt)|\.session\b|cookies?\.(json|txt|sqlite)',re.I)
 # Owner separated travel into its own bot; commander must never read travel workflow files.
-TRAVEL_PATH=re.compile(r'travel-workflow|hermes-travel-workflow|profiles[/\\]trip\b',re.I)
+TRAVEL_PATH=re.compile(r'travel-workflow|hermes-travel-workflow|profiles[/\\]+trip\b',re.I)
 # The owner reads Telegram on a phone: tables and code blocks wrap into an unreadable block there.
 PHONE_FORMAT=('\n手機排版：不要用表格、│ 分欄或三個反引號；一句結論後每項一行「項目｜日期」，下一步最多 4 字，'
               '整行 18 字內避免折行，最多五項；action=brief 的清單例外，照貼全文不刪項。')
