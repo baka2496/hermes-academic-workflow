@@ -1070,7 +1070,7 @@ class TranscriptTests(unittest.TestCase):
             if 'courses' in argv:
                 return Done(0,json.dumps({'totalItemCount':1,'result':[{'couCNa':'人文通識','tchCNa':'林老師','credit':2}]}).encode('utf-8'))
             if 'leave' in argv and 'draft' in argv:
-                return Done(0,json.dumps({'leaveApplySn':888,'submitted':False,'draft_only':True,'leave_type':'病假','selected_courses':1,'attachments':1,'portal_url':'https://sis.fju.edu.tw/#/leave/leaveListUpdate/888'}).encode('utf-8'))
+                return Done(0,json.dumps({'leaveApplySn':888,'submitted':False,'draft_only':True,'leave_type':'病假','beginSectLabel':'D7','endSectLabel':'D8','selected_courses':1,'selected_course_names':['中華服飾設計與文化'],'attachments':1,'portal_url':'https://sis.fju.edu.tw/#/leave/leaveList'}).encode('utf-8'))
             return Done(0,b'{}')
         enr=brief.enrollment(config,workflow,'英文版在學證明',run=fake_run)
         self.assertEqual(len(enr['files']),1);self.assertIn('英文版',enr['text'])
@@ -1079,15 +1079,55 @@ class TranscriptTests(unittest.TestCase):
         cou=brief.sis_query(config,workflow,'courses','通識',run=fake_run)
         self.assertIn('人文通識',cou['text'])
         outside=root/'secret.jpg';outside.write_bytes(b'\xff\xd8\xff')
-        blocked=brief.leave_draft(config,workflow,begin_date='2026-11-25',begin_section='1',end_section='2',paths=[str(outside)],roots=[root/'profiles/commander/cache'],run=fake_run)
+        blocked=brief.leave_draft(config,workflow,begin_date='2026-11-25',begin_section='1',end_section='2',reason='發燒',paths=[str(outside)],roots=[root/'profiles/commander/cache'],run=fake_run)
         self.assertEqual(blocked['error'],'file_not_allowed')
+        no_reason=brief.leave_draft(config,workflow,begin_date='2026-11-25',begin_section='15:40',end_section='17:30',reason='',run=fake_run)
+        self.assertEqual(no_reason['error'],'missing_fields')
         ok=brief.leave_draft(config,workflow,leave_type='病假',begin_date='2026-11-25',begin_section='15:40',end_section='17:30',reason='發燒',paths=[str(proof)],roots=[root/'profiles/commander/cache'],run=fake_run)
         self.assertFalse(ok['submitted'])
         self.assertIn('尚未正式送出',ok['text'])
-        self.assertIn('888',ok['text'])
-        cf=brief.leave_confirm(config,workflow,'888',run=lambda a:Done(0,json.dumps({'confirmed':True,'sn':888}).encode('utf-8')))
+        self.assertIn('D7–D8',ok['text'])
+        self.assertIn('中華服飾設計與文化',ok['text'])
+        self.assertEqual(brief.leave_confirm(config,workflow,'11/25 那張')['error'],'invalid_sn')
+        self.assertEqual(brief.leave_confirm(config,workflow,'')['error'],'invalid_sn')
+        unconf=brief.leave_confirm(config,workflow,'888',run=lambda a:Done(0,json.dumps({'confirmed':False,'sn':888}).encode('utf-8')))
+        self.assertEqual(unconf['error'],'unconfirmed')
+        seen_cf=[]
+        def fake_cf(argv):
+            seen_cf.append(argv)
+            return Done(0,json.dumps({'confirmed':True,'sn':888}).encode('utf-8'))
+        cf=brief.leave_confirm(config,workflow,'888',run=fake_cf)
         self.assertTrue(cf['confirmed'])
+        self.assertEqual(seen_cf[0][-4:],['leave','confirm','888','--yes','--json'][-4:])
         self.assertIn('leaveList',cf['text'])
+
+    def test_plugin_leave_confirm_requires_exact_phrase_and_matching_session_draft(self):
+        import brief,plugin
+        root=fixture_root()
+        workflow=AcademicWorkflow(root)
+        ctx=type('Ctx',(),{'hooks':{},'tools':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
+            'register_tool':lambda s,**k:s.tools.__setitem__(k['name'],k)})()
+        with patch.object(plugin,'load',return_value=({},workflow)):plugin.register(ctx)
+        pre=ctx.hooks['pre_llm_call'];tool=ctx.tools['academic_workflow']['handler']
+        def turn(sid,tid,msg):
+            pre(session_id=sid,turn_id=tid,platform='telegram',user_message=msg,
+                conversation_history=[{'role':'user','content':msg,'display_kind':None,'display_metadata':{'reply_expected':True}}])
+        with patch.object(brief,'leave_draft',return_value={'text':'ok','draft':{'leaveApplySn':888},'submitted':False}), \
+             patch.object(brief,'leave_confirm',return_value={'text':'done','confirmed':True,'sn':888}) as mock_cf:
+            turn('s1','t1','請幫我建草稿')
+            tool({'action':'leave_draft','begin_date':'2026-11-30','begin_section':'D7','end_section':'D8','text':'發燒'},session_id='s1')
+            for bad_msg in ('不要送出','好','確認一下','不對','book'):
+                turn('s1','t2',bad_msg)
+                with patch.object(plugin,'current_tool_identity',return_value=('s1','t2')):
+                    res=json.loads(tool({'action':'leave_confirm','key':'888'},session_id='s1'))
+                self.assertEqual(res['error'],'confirmation_required')
+            turn('s1','t3','確認送出')
+            with patch.object(plugin,'current_tool_identity',return_value=('s1','t3')):
+                wrong_sn=json.loads(tool({'action':'leave_confirm','key':'999'},session_id='s1'))
+                self.assertEqual(wrong_sn['error'],'draft_mismatch')
+                ok_res=json.loads(tool({'action':'leave_confirm','key':'888'},session_id='s1'))
+                self.assertTrue(ok_res['confirmed'])
+            mock_cf.assert_called_once()
 
 
 class ContactLookupTests(unittest.TestCase):

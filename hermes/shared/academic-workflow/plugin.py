@@ -79,7 +79,7 @@ def register(ctx):
     import vision
     # Photos are cached under the profile; the owner often sends the photo, then the question.
     image_roots=[Path(config.get('hermes_root',''))/'profiles/commander/cache'] if config.get('hermes_root') else []
-    recent_images={};looker=vision.Looker(image_roots)
+    recent_images={};recent_leave_drafts={};looker=vision.Looker(image_roots)
     def pre_llm_call(session_id='',turn_id='',user_message='',platform='',conversation_history=None,**kwargs):
         history=conversation_history or []
         current=history[-1] if history and isinstance(history[-1],dict) else {}
@@ -162,16 +162,28 @@ def register(ctx):
                     end_section=args.get('end_section') or '',
                     reason=args.get('text') or '',
                     paths=files,roots=image_roots)
+                sn=(result.get('draft') or {}).get('leaveApplySn')
+                if sn and session_id:
+                    with lock:recent_leave_drafts[session_id]=(str(sn),time.monotonic())
             elif action=='leave_confirm':
                 import brief
+                sn_arg=str(args.get('key') or '').strip()
                 active_session,turn_id=current_tool_identity()
                 with lock:
                     record=human_turns.get((session_id,turn_id)) if session_id==active_session else None
                     original=record[0] if record and time.monotonic()-record[1]<=21600 else ''
-                if not re.search(r'確認|送出|確定|好|對|yes|ok',original,re.I):
-                    result=dict(error='confirmation_required',text='正式送出假單需要本人在本輪對話中明確回覆「確認送出」。')
+                    staged=recent_leave_drafts.get(session_id)
+                    staged_sn=staged[0] if staged and time.monotonic()-staged[1]<=1800 else ''
+                normalized=re.sub(r'[\s。！!？?，,、]+','',original)
+                approved=normalized in {'確認送出','確認送出'+sn_arg}
+                if not approved:
+                    result=dict(error='confirmation_required',text='正式送出假單必須由本人在本輪單獨回覆「確認送出」（已攔截非明確同意的訊息）。')
+                elif not staged_sn or sn_arg!=staged_sn:
+                    result=dict(error='draft_mismatch',text='只能送出本次對話剛建立並給本人核對過的假單草稿編號，未送出。')
                 else:
-                    result=brief.leave_confirm(config,workflow,args.get('key') or args.get('task_id') or args.get('text') or '')
+                    result=brief.leave_confirm(config,workflow,sn_arg)
+                    if result.get('confirmed'):
+                        with lock:recent_leave_drafts.pop(session_id,None)
             elif action=='mail_draft':
                 import brief
                 files=args.get('files') or []
@@ -214,9 +226,10 @@ def register(ctx):
     def post_llm_call(session_id='',turn_id='',**kwargs):
         with lock:human_turns.pop((session_id,turn_id),None)
     ctx.register_tool(name='academic_workflow',toolset='skills',schema={
-        'name':'academic_workflow','description':'brief=近況完整清單（學業＋旅遊，手機排版，照貼不刪）；course=某門課（key=課名）的最新公告與待辦，含上課地點與附件檔名；attachment=下載某門課作業／公告的附件（key=課名，text=作業或公告名稱），回 files 路徑，用 MEDIA:路徑傳給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假草稿（只存草稿不自動送出，可附本人傳的證明照片）；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
+        'name':'academic_workflow','description':'brief=近況完整清單（學業＋旅遊，手機排版，照貼不刪）；course=某門課（key=課名）的最新公告與待辦，含上課地點與附件檔名；attachment=下載某門課作業／公告的附件（key=課名，text=作業或公告名稱），回 files 路徑，用 MEDIA:路徑傳給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
-            'action':{'type':'string','enum':['brief','course','attachment','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},'key':{'type':'string'},
+            'action':{'type':'string','enum':['brief','course','attachment','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
+            'key':{'type':'string','description':'course/attachment/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},
             'files':{'type':'array','items':{'type':'string'},'description':'draft/leave_draft/mail_draft：要附加的本機檔案路徑'},
             'text':{'type':'string','description':'capture：原文；attachment：作業名；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
             'to':{'type':'string','description':'mail_draft：收件人 Email 地址'},

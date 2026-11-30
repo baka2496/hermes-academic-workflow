@@ -458,8 +458,8 @@ def leave_draft(config,workflow,*,leave_type='病假',begin_date='',end_date='',
     """Create a leave draft in FJU SIS (never confirms/submits automatically)."""
     sys.path.insert(0,str(Path(__file__).parent))
     import vision
-    if not (begin_date and begin_section and end_section):
-        return dict(error='missing_fields',text='建立請假草稿需要：開始日期（YYYY-MM-DD）、開始節次或時間、結束節次或時間。')
+    if not (begin_date and begin_section and end_section and str(reason or '').strip()):
+        return dict(error='missing_fields',text='建立請假草稿需要：開始日期（YYYY-MM-DD）、開始節次或時間、結束節次或時間，以及請假事由。')
     end_date=end_date or begin_date
     clean_paths=[p for p in (paths or []) if p]
     bad=[p for p in clean_paths if not vision.allowed(p,roots) and not allowed_file(p,roots)]
@@ -468,7 +468,7 @@ def leave_draft(config,workflow,*,leave_type='病假',begin_date='',end_date='',
     args=['leave','draft','--type',str(leave_type or '病假'),
           '--begin-date',str(begin_date),'--end-date',str(end_date),
           '--begin-section',str(begin_section),'--end-section',str(end_section),
-          '--reason',str(reason or leave_type or '請假'),'--json']
+          '--reason',str(reason).strip(),'--json']
     for p in clean_paths:args+=['--file',str(p)]
     payload,err=_run_sis(config,args,run=run)
     if err:return err
@@ -486,14 +486,16 @@ def leave_draft(config,workflow,*,leave_type='病假',begin_date='',end_date='',
 
 def leave_confirm(config,workflow,sn,*,run=None):
     """Explicitly confirm and submit a previously created leave draft after owner approval."""
-    sn_str=re.sub(r'\D','',str(sn or ''))
-    if not sn_str:
-        return dict(error='missing_sn',text='請提供要正式送出的假單編號（例如 302352）。')
-    payload,err=_run_sis(config,['leave','confirm',sn_str,'--yes','--json'],run=run)
+    sn_raw=str(sn or '').strip()
+    if not re.fullmatch(r'\d+',sn_raw):
+        return dict(error='invalid_sn',text='假單編號必須是純數字（例如 302352），未送出。')
+    payload,err=_run_sis(config,['leave','confirm',sn_raw,'--yes','--json'],run=run)
     if err:return err
+    if payload.get('confirmed') is not True:
+        return dict(error='unconfirmed',text='⚠️ 學校端回傳的送出結果未確認，請到請假列表核對：\nhttps://sis.fju.edu.tw/#/leave/leaveList',confirmed=False,sn=int(sn_raw),result=payload)
     return dict(
-        text='✅ 假單 #'+sn_str+' 已正式送出審核！現在點開請假列表就能看到進度：\nhttps://sis.fju.edu.tw/#/leave/leaveList',
-        confirmed=True,sn=int(sn_str),result=payload,
+        text='✅ 假單 #'+sn_raw+' 已正式送出審核！現在點開請假列表就能看到進度：\nhttps://sis.fju.edu.tw/#/leave/leaveList',
+        confirmed=True,sn=int(sn_raw),result=payload,
     )
 
 
