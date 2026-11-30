@@ -214,8 +214,8 @@ def register(ctx):
             'leave_type':{'type':'string','description':'leave_draft：假別（預設病假，如事假、病假、公假）'},
             'begin_date':{'type':'string','description':'leave_draft：開始日期 YYYY-MM-DD'},
             'end_date':{'type':'string','description':'leave_draft：結束日期 YYYY-MM-DD（可省略同開始日期）'},
-            'begin_section':{'type':'string','description':'leave_draft：開始節次（如 1 或 D1）'},
-            'end_section':{'type':'string','description':'leave_draft：結束節次（如 2 或 D2）'},
+            'begin_section':{'type':'string','description':'leave_draft：開始節次或時間（如 7、D7 或 15:40）'},
+            'end_section':{'type':'string','description':'leave_draft：結束節次或時間（如 8、D8 或 17:30）'},
             'task_id':{'type':'string'}}}},handler=handler)
     ctx.register_tool(name='view_image',toolset='skills',schema={
         'name':'view_image','description':'看本人傳來的照片或截圖：打開 Hermes 暫存的圖片檔，抄出上面的文字、算式與數據。本人傳圖時一定先用它，不要說沒收到圖片。',
