@@ -390,7 +390,7 @@ class BriefTests(unittest.TestCase):
         folder=Path(tempfile.mkdtemp());path=folder/'opportunities.json'
         path.write_text(js.dumps({'opportunities':trips},ensure_ascii=False),encoding='utf-8')
         workflow=type('W',(),{'agenda':lambda self,now=None:agenda})()
-        return brief.build({'trip_opportunities':str(path)},workflow,now=self.NOW)
+        return brief.build({'trip_opportunities':str(path),'include_trips':True},workflow,now=self.NOW)
 
     def test_lists_every_item_inside_the_window_with_its_date(self):
         agenda=[dict(course='相對論',title='請假和補考',due_at='2026-11-13T16:40:00+08:00',human_state='open',confidence='needs_check'),
@@ -439,8 +439,10 @@ class BriefTests(unittest.TestCase):
     def test_missing_trip_file_is_reported_as_unconfirmed(self):
         import brief
         workflow=type('W',(),{'agenda':lambda self,now=None:[]})()
-        text=brief.build({'trip_opportunities':'Z:/nope.json'},workflow,now=self.NOW)['text']
+        text=brief.build({'trip_opportunities':'Z:/nope.json','include_trips':True},workflow,now=self.NOW)['text']
         self.assertIn('未確認',text)
+        default_text=brief.build({'trip_opportunities':'Z:/nope.json'},workflow,now=self.NOW)['text']
+        self.assertNotIn('旅遊',default_text)
 
 
 class ScheduledDeliveryTests(unittest.TestCase):
@@ -503,7 +505,10 @@ class StatusQuestionTests(unittest.TestCase):
         tool=tools['academic_workflow']
         self.assertIn('brief',tool['schema']['parameters']['properties']['action']['enum'])
         text=json.loads(tool['handler']({'action':'brief'}))['text']
-        self.assertIn('📚 學業',text);self.assertIn('🧳 旅遊',text);self.assertIn('1 項較晚',text)
+        self.assertIn('📚 學業',text);self.assertNotIn('🧳 旅遊',text);self.assertIn('1 項較晚',text)
+        hook=ctx.hooks['pre_tool_call']
+        self.assertEqual(hook(tool_name='read_file',args={'path':'C:/Users/x/hermes/shared/travel-workflow/opportunities.json'})['action'],'block')
+        self.assertEqual(hook(tool_name='read_file',args={'path':'C:/Users/x/hermes/profiles/trip/SOUL.md'})['action'],'block')
 
 
 class DigestOrderTests(unittest.TestCase):

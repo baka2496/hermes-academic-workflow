@@ -44,6 +44,8 @@ COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼
 # "傳題目給我": kanban_create failed, the bot still answered "已接單" and then searched files for
 # minutes, reading another profile's auth.json. Commander never needs credential files.
 SECRET_PATH=re.compile(r'auth\.json|\.env\b|credentials|secrets?\.(json|ya?ml|txt)|\.session\b|cookies?\.(json|txt|sqlite)',re.I)
+# Owner separated travel into its own bot; commander must never read travel workflow files.
+TRAVEL_PATH=re.compile(r'travel-workflow|hermes-travel-workflow|profiles[/\\]trip\b',re.I)
 # The owner reads Telegram on a phone: tables and code blocks wrap into an unreadable block there.
 PHONE_FORMAT=('\n手機排版：不要用表格、│ 分欄或三個反引號；一句結論後每項一行「項目｜日期」，下一步最多 4 字，'
               '整行 18 字內避免折行，最多五項；action=brief 的清單例外，照貼全文不刪項。')
@@ -215,6 +217,8 @@ def register(ctx):
         args=args or {}
         if tool_name in {'read_file','search_files','terminal','execute_code'} and SECRET_PATH.search(json.dumps(args,ensure_ascii=False)):
             return {'action':'block','message':'不讀取登入、金鑰或 cookie 檔。學業檔案用 academic_workflow(action="attachment")。'}
+        if tool_name in {'read_file','search_files','terminal','execute_code'} and TRAVEL_PATH.search(json.dumps(args,ensure_ascii=False)):
+            return {'action':'block','message':'本助理已與旅遊機器人分開，不讀取旅遊檔案；旅遊問題請交給旅遊專用機器人。'}
         current=current_worker_task()
         if tool_name not in {'kanban_complete','kanban_request_review','kanban_create'} or not current:return None
         if tool_name!='kanban_create' and (args.get('task_id') or current)!=current:return None
@@ -226,7 +230,7 @@ def register(ctx):
     def post_llm_call(session_id='',turn_id='',**kwargs):
         with lock:human_turns.pop((session_id,turn_id),None)
     ctx.register_tool(name='academic_workflow',toolset='skills',schema={
-        'name':'academic_workflow','description':'brief=近況完整清單（學業＋旅遊，手機排版，照貼不刪）；course=某門課（key=課名）的最新公告與待辦，含上課地點與附件檔名；attachment=下載某門課作業／公告的附件（key=課名，text=作業或公告名稱），回 files 路徑，用 MEDIA:路徑傳給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
+        'name':'academic_workflow','description':'brief=近況完整清單（僅學業，手機排版，照貼不刪）；course=某門課（key=課名）的最新公告與待辦，含上課地點與附件檔名；attachment=下載某門課作業／公告的附件（key=課名，text=作業或公告名稱），回 files 路徑，用 MEDIA:路徑傳給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
             'action':{'type':'string','enum':['brief','course','attachment','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
             'key':{'type':'string','description':'course/attachment/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},

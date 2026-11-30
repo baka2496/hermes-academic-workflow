@@ -137,15 +137,17 @@ def build(config,workflow,*,now=None,days=14):
     if undated:extra.append(str(undated)+' 項日期待確認')
     if extra:lines.append('＋另有 '+'、'.join(extra))
     if any(x['tentative'] for x in items):lines.append('＊日期由公告推導，待核對')
-    trip_path=config.get('trip_opportunities') or str(Path(config.get('hermes_root',''))/'shared/travel-workflow/opportunities.json')
-    found=trips(trip_path,clock)
-    lines.append('🧳 旅遊')
-    if found is None:lines.append('• 旅遊紀錄讀不到（未確認）')
-    else:
-        for x in found:
-            lines.append('• '+x['name'])
-            lines.append('  '+x['when']+'｜'+x['status']+('｜⚠️紀錄矛盾：'+'、'.join(x['problems']) if x['problems'] else ''))
-        if not found:lines.append('• 沒有進行中的旅遊')
+    found=[]
+    if config.get('include_trips'):
+        trip_path=config.get('trip_opportunities') or str(Path(config.get('hermes_root',''))/'shared/travel-workflow/opportunities.json')
+        found=trips(trip_path,clock)
+        lines.append('🧳 旅遊')
+        if found is None:lines.append('• 旅遊紀錄讀不到（未確認）')
+        else:
+            for x in found:
+                lines.append('• '+x['name'])
+                lines.append('  '+x['when']+'｜'+x['status']+('｜⚠️紀錄矛盾：'+'、'.join(x['problems']) if x['problems'] else ''))
+            if not found:lines.append('• 沒有進行中的旅遊')
     return dict(text='\n'.join(lines),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
         academic_later=later,academic_undated=undated,trips=found,generated_at=clock.isoformat(timespec='minutes'))
 
