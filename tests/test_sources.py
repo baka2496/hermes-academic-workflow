@@ -53,5 +53,64 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['remaining'],1)
         self.assertEqual(workflow.agenda(),[])
 
+    def test_collect_course_forums_includes_topic_attachments_and_flags_errors(self):
+        import asyncio,collect_tronclass
+        class FakeHttp:
+            async def get_json(self,path,params=None):
+                if path=='/api/courses/c1/topic-categories':
+                    return {'topic_categories':[{'id':1,'topics':[
+                        {'id':101,'created_at':'2026-11-02T00:00:00Z'},
+                        {'id':102,'created_at':'2026-11-01T00:00:00Z'},
+                    ]}]}
+                if path=='/api/topics/101':
+                    return {'id':101,'title':'座號名單','content':'<p>請查看附件</p>',
+                            'created_at':'2026-11-02T00:00:00Z',
+                            'uploads':[{'id':9001,'name':'roster.pdf','size':1024}]}
+                if path=='/api/topics/102':
+                    return {'id':102,'title':'無附件貼文','content':'hi','uploads':None}
+                raise AssertionError(path)
+        snap=asyncio.run(collect_tronclass.collect_course_forums(FakeHttp(),'c1','測試課程','https://example.edu','1151'))
+        self.assertTrue(snap['complete'])
+        self.assertEqual(len(snap['items']),2)
+        self.assertEqual(snap['items'][0]['source_requirements']['attachments'][0]['name'],'roster.pdf')
+        self.assertEqual(snap['items'][1]['source_requirements']['attachments'],[])
+        self.assertFalse(snap['items'][0]['needs_interpretation'])
+        # Real HTTP 404 means no forum enabled -> complete=True, errors=[].
+        class NotFoundErr(RuntimeError):
+            def __init__(self):self.response=type('R',(),{'status_code':404})()
+        class NotFoundHttp:
+            async def get_json(self,path,params=None):raise NotFoundErr()
+        nf_snap=asyncio.run(collect_tronclass.collect_course_forums(NotFoundHttp(),'c1','測試課程','https://example.edu','1151'))
+        self.assertTrue(nf_snap['complete']);self.assertEqual(nf_snap['errors'],[])
+        # Timeout whose message happens to contain "404" (e.g. course ID 384041) must NOT be treated as 404.
+        class FailHttp:
+            async def get_json(self,path,params=None):raise TimeoutError('GET /api/courses/384041/topic-categories timed out')
+        err_snap=asyncio.run(collect_tronclass.collect_course_forums(FailHttp(),'384041','測試課程','https://example.edu','1151'))
+        self.assertFalse(err_snap['complete'])
+        self.assertIn('forum_categories_TimeoutError',err_snap['errors'])
+        # pages > 1 must mark forum_categories_truncated; non-dict topic detail must record bad_response.
+        class PagedAndBadTopicHttp:
+            async def get_json(self,path,params=None):
+                if 'topic-categories' in path:return {'pages':2,'topic_categories':[{'id':1,'topics':[{'id':55}]}]}
+                return None
+        pb=asyncio.run(collect_tronclass.collect_course_forums(PagedAndBadTopicHttp(),'c1','測試課程','https://example.edu','1151'))
+        self.assertFalse(pb['complete'])
+        self.assertIn('forum_categories_truncated',pb['errors'])
+        self.assertIn('topic_55_bad_response',pb['errors'])
+        # More than 20 topics (returned oldest-first) must keep newest 20 and mark forum_topics_truncated.
+        fetched=[]
+        class ManyHttp:
+            async def get_json(self,path,params=None):
+                if 'topic-categories' in path:
+                    return {'topic_categories':[{'id':1,'topics':[
+                        {'id':i,'created_at':f'2026-10-{i+1:02d}T00:00:00Z'} for i in range(25)
+                    ]}]}
+                tid=int(path.rsplit('/',1)[-1]);fetched.append(tid)
+                return {'id':tid,'title':f't{tid}','content':'c','uploads':[]}
+        trunc=asyncio.run(collect_tronclass.collect_course_forums(ManyHttp(),'c1','測試課程','https://example.edu','1151'))
+        self.assertFalse(trunc['complete'])
+        self.assertIn('forum_topics_truncated',trunc['errors'])
+        self.assertEqual(fetched,list(range(24,4,-1)))
+
 
 if __name__=='__main__':unittest.main()

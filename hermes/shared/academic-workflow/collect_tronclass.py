@@ -56,6 +56,61 @@ async def paged(http,path,array_key,params=None):
     return list(accumulated.values()),complete,errors
 
 
+def _is_http_404(exc):
+    for attr in ('status_code','status','code'):
+        if getattr(exc,attr,None)==404:return True
+    resp=getattr(exc,'response',None)
+    return getattr(resp,'status_code',None)==404 or getattr(resp,'status',None)==404
+
+
+async def collect_course_forums(http,cid,name,base,semester):
+    """Collect course discussion board topics and their attachments (e.g. seating/roll-call PDFs)."""
+    scope=semester+':'+cid+':forum'
+    items=[];errors=[];truncated=False
+    try:
+        resp=await asyncio.wait_for(http.get_json(f'/api/courses/{cid}/topic-categories',params={'page':1,'page_size':50}),timeout=15)
+    except Exception as exc:
+        if _is_http_404(exc):
+            return dict(source='tronclass',scope=scope,items=[],complete=True,errors=[])
+        return dict(source='tronclass',scope=scope,items=[],complete=False,errors=['forum_categories_'+type(exc).__name__])
+    cats=resp.get('topic_categories') if isinstance(resp,dict) else []
+    if isinstance(resp,dict) and isinstance(resp.get('pages'),int) and resp['pages']>1:
+        truncated=True;errors.append('forum_categories_truncated')
+    topics_by_id={}
+    for cat in (cats or []):
+        if not isinstance(cat,dict):continue
+        for t in (cat.get('topics') or []):
+            tid=str(t.get('id')) if isinstance(t,dict) and t.get('id') is not None else ''
+            if tid and tid not in topics_by_id:
+                stamp=str(t.get('created_at') or t.get('updated_at') or '')
+                topics_by_id[tid]=(stamp,int(tid) if tid.isdigit() else 0)
+    topic_ids=sorted(topics_by_id,key=lambda tid:topics_by_id[tid],reverse=True)
+    if len(topic_ids)>20:
+        truncated=True;errors.append('forum_topics_truncated')
+    for tid in topic_ids[:20]:
+        try:
+            detail=await asyncio.wait_for(http.get_json(f'/api/topics/{tid}'),timeout=15)
+            if not isinstance(detail,dict):
+                errors.append('topic_'+tid+'_bad_response')
+                continue
+            content=text(detail.get('content') or '')
+            title=text(detail.get('title') or '') or '討論區貼文'
+            uploads=detail.get('uploads') or []
+            if not isinstance(uploads,list):uploads=[]
+            items.append(dict(
+                id=f'forum:{cid}:{tid}',kind='announcement',course=name,course_id=cid,
+                title='[討論區] '+title,description=content,due_at=None,start_at=None,
+                submitted=None,closed=None,published_at=instant(detail.get('created_at') or detail.get('updated_at')),
+                url=f'{base}/course/{cid}/forum',
+                source_ref=dict(course_id=cid,item_id=tid,kind='forum'),
+                source_requirements=dict(title=title,description=content,attachments=uploads,other_resources=[]),
+                needs_interpretation=False,
+            ))
+        except Exception as exc:
+            errors.append('topic_'+tid+'_'+type(exc).__name__)
+    return dict(source='tronclass',scope=scope,items=items,complete=(not errors and not truncated),errors=errors)
+
+
 async def collect(semester):
     from fju_tronclass.cli._helpers import build_client
     from fju_tronclass.config import get_settings
@@ -102,6 +157,7 @@ async def collect(semester):
                     snapshots.append(dict(source='tronclass',scope=scope,items=items,complete=complete,errors=errors))
                 except Exception as exc:
                     snapshots.append(dict(source='tronclass',scope=scope,items=[],complete=False,errors=[type(exc).__name__]))
+            snapshots.append(await collect_course_forums(client._http,cid,name,base,semester))
     return dict(observed_at=datetime.now(TZ).isoformat(),semester=semester,courses=catalog,snapshots=snapshots)
 
 
