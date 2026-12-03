@@ -318,17 +318,12 @@ def screenshot(config,workflow,name,title='',*,run=None,now=None):
     folder=Path(config.get('state_dir') or workflow.root)/'screenshots'
     folder.mkdir(parents=True,exist_ok=True)
     safe_id=re.sub(r'[^0-9A-Za-z_-]','_',item.get('id') or item['key'])
-    target=folder/(safe_id+'.png')
+    target=folder/(safe_id+'_'+clock.strftime('%Y%m%d%H%M%S')+'.png')
     repo=Path(config['tronclass_repo'])
     python=repo/'.venv/Scripts/python.exe'
     script=Path(__file__).with_name('tronclass_screenshot.py')
-    due_label=''
-    if item.get('due_at'):
-        try:due_label=when(datetime.fromisoformat(item['due_at']),clock)
-        except Exception:due_label=str(item['due_at'])
     cmd=[str(python),'-X','utf8',str(script),str(repo),kind,cid,iid,str(target),
         '--course',str(item.get('course') or ''),'--title',str(item.get('title') or '')]
-    if due_label:cmd+=['--due',due_label]
     run=run or (lambda args:subprocess.run(args,capture_output=True,timeout=90,cwd=str(repo),env=cli_env(),
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
     try:
@@ -342,8 +337,12 @@ def screenshot(config,workflow,name,title='',*,run=None,now=None):
     if not result.get('ok') or not target.exists() or target.stat().st_size<=0:
         msg=str(result.get('message') or result.get('error') or '未知錯誤')[:140]
         return dict(error='screenshot_failed',text='❌ '+label+' 截圖失敗（'+msg+'）。',files=[])
+    notes=[]
     attachments=[a for a in (result.get('attachments') or []) if a]
-    note=('（另含附件：'+'、'.join(attachments)+'）') if attachments else ''
+    if attachments:notes.append('另含附件：'+'、'.join(attachments))
+    failed_imgs=int(result.get('failed_images') or 0)
+    if failed_imgs>0:notes.append('⚠️ 有 '+str(failed_imgs)+' 張圖片未能顯示，請到 TronClass 原頁確認')
+    note=('（'+'；'.join(notes)+'）') if notes else ''
     return dict(text='📸 '+label+note,files=[str(target)],item=item['key'],
         reply='回覆時單獨一行寫 MEDIA:檔案路徑，截圖就會傳到 Telegram。')
 

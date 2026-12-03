@@ -12,7 +12,7 @@ from academic import load,status,submit
 from native import NativeTasks
 
 
-ACADEMIC_TOPIC=r'學業|作業|考試|複習|讀書|課|教室|考場|公告|老師|待辦|最近有什麼|有什麼事|重要的事|期限|截止|題目|講義|附件|考卷|截圖|畫面|拍給我|HW|hw|Quiz|quiz|繳交|上傳|草稿|成績單|歷年成績|數位成績單|學期成績|排名|在學證明|註冊|請假|假單|病假|事假|公假|喪假|生理假|缺曠|通識|開課'
+ACADEMIC_TOPIC=r'學業|作業|考試|複習|讀書|課|教室|考場|公告|老師|待辦|最近有什麼|有什麼事|重要的事|期限|截止|題目|講義|附件|考卷|截圖|HW|hw|Quiz|quiz|繳交|上傳|草稿|成績單|歷年成績|數位成績單|學期成績|排名|在學證明|註冊|請假|假單|病假|事假|公假|喪假|生理假|缺曠|通識|開課'
 # "傳相對論 HW#3 的題目給我" matched none of these, so the bot never heard of action=attachment; a
 # course name alone is also an academic question.
 
@@ -240,7 +240,7 @@ def register(ctx):
             'action':{'type':'string','enum':['brief','course','attachment','screenshot','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
             'key':{'type':'string','description':'course/attachment/screenshot/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},
             'files':{'type':'array','items':{'type':'string'},'description':'draft/leave_draft/mail_draft：要附加的本機檔案路徑'},
-            'text':{'type':'string','description':'capture：原文；attachment：作業名；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
+            'text':{'type':'string','description':'capture：原文；attachment/screenshot：作業或公告名稱；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
             'to':{'type':'string','description':'mail_draft：收件人 Email 地址'},
             'subject':{'type':'string','description':'mail_draft：信件主旨'},
             'leave_type':{'type':'string','description':'leave_draft：假別（預設病假，如事假、病假、公假）'},

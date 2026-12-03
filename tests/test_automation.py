@@ -595,17 +595,45 @@ class CourseQuestionTests(unittest.TestCase):
         self.assertEqual(fetched['description'],long_desc)
 
     def test_screenshot_action_renders_homework_and_sanitizes_html(self):
-        import brief,plugin,tronclass_screenshot
-        dirty='<p onclick="alert(1)">題目</p><script>evil()</script><a href="javascript:bad()">x</a><img src="/a.png">'
+        import asyncio,brief,plugin,tronclass_screenshot
+        dirty='<p onclick="alert(1)">題目</p><img/onerror=bad() src="/a.png"><script>evil()</script><a href="javascript:bad()">x</a>'
         cleaned=tronclass_screenshot.sanitize_html(dirty)
         self.assertIn('<p>題目</p>',cleaned)
-        self.assertIn('<img src="/a.png">',cleaned)
-        self.assertNotIn('<script',cleaned);self.assertNotIn('onclick',cleaned);self.assertNotIn('javascript:',cleaned)
+        self.assertIn('src="/a.png"',cleaned)
+        self.assertNotIn('<script',cleaned);self.assertNotIn('onclick',cleaned);self.assertNotIn('onerror',cleaned);self.assertNotIn('javascript:',cleaned)
+        # Live fetch_item_html uses TronClass end_time (not cached due), forum author, and paginates announcements.
+        class FakeInnerClient:
+            async def get(self,url):
+                if 'ok.png?a=1&b=2' in url:
+                    return type('R',(),{'status_code':200,'content':b'PNG','headers':{'content-type':'image/png'}})()
+                return type('R',(),{'status_code':404,'content':b'','headers':{}})()
+        class FakeTC:
+            def __init__(self):self._http=type('H',(),{'_client':FakeInnerClient(),'get_json':self.get_json})()
+            async def get_activity(self,aid):
+                return {'id':aid,'title':'作業5','end_time':'2026-12-20T16:00:00Z','data':{'description':'<p>live</p>'},'uploads':[]}
+            async def get_json(self,path,params=None):
+                if path=='/api/topics/301':return {'id':301,'title':'點名','content':'hi','created_by':{'name':'王老師'},'uploads':[]}
+                if path=='/api/course-bulletins':
+                    if (params or {}).get('page')==1:return {'pages':2,'bulletins':[{'id':999,'title':'other'}]}
+                    return {'pages':2,'bulletins':[{'id':401,'title':'補課公告','content':'<p>改到週五</p>','uploads':[]}]}
+                raise AssertionError(path)
+        t,h,u,kl,meta=asyncio.run(tronclass_screenshot.fetch_item_html(FakeTC(),'https://tc.edu','homework','100','201',''))
+        self.assertIn('12/20',meta);self.assertIn('24:00',meta)
+        _,_,_,_,fmeta=asyncio.run(tronclass_screenshot.fetch_item_html(FakeTC(),'https://tc.edu','forum','100','301',''))
+        self.assertEqual(fmeta,'發文者：王老師')
+        at,ah,_,_,_=asyncio.run(tronclass_screenshot.fetch_item_html(FakeTC(),'https://tc.edu','announcement','100','401',''))
+        self.assertEqual(at,'補課公告');self.assertIn('改到週五',ah)
+        # inline_tronclass_images unescapes &amp;, inlines same-host, and counts external/failed images.
+        html_in='<img src="/api/ok.png?a=1&amp;b=2"><img src="https://evil.example/x.png">'
+        html_out,failed=asyncio.run(tronclass_screenshot.inline_tronclass_images(html_in,FakeTC()._http,'https://tc.edu'))
+        self.assertIn('data:image/png;base64,',html_out);self.assertEqual(failed,1)
         rows=[
             dict(id='homework:100:201',kind='homework',course='作業系統',title='作業5',
                  description='CH8: 3, 9',due_at='2026-12-16T00:00:00+08:00',submitted=False,closed=False),
             dict(id='forum:100:301',kind='forum',course='作業系統',title='點名名單',
                  description='見附件',published_at='2026-12-01T10:00:00+08:00'),
+            dict(id='announcement:100:401',kind='announcement',course='作業系統',title='補課公告',
+                 description='改到週五',published_at='2026-12-02T10:00:00+08:00'),
         ]
         workflow=AcademicWorkflow(fixture_root());workflow.ingest('tronclass','100',rows,complete=True)
         config={'tronclass_repo':str(workflow.root/'tc')}
@@ -613,13 +641,18 @@ class CourseQuestionTests(unittest.TestCase):
         def fake_run(cmd):
             calls.append(cmd)
             out=Path(cmd[8]);out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(b'\x89PNG\r\n\x1a\nfake')
-            return type('R',(),{'returncode':0,'stdout':json.dumps({'ok':True,'path':str(out),'attachments':['a.pdf']}).encode('utf-8'),'stderr':b''})()
+            return type('R',(),{'returncode':0,'stdout':json.dumps({'ok':True,'path':str(out),'attachments':['a.pdf'],'failed_images':2}).encode('utf-8'),'stderr':b''})()
         res=brief.screenshot(config,workflow,'作業系統',run=fake_run,now='2026-12-03T23:00:00+08:00')
         self.assertEqual(len(res['files']),1);self.assertTrue(Path(res['files'][0]).exists())
-        self.assertIn('MEDIA:',res['reply']);self.assertIn('a.pdf',res['text'])
+        self.assertIn('MEDIA:',res['reply']);self.assertIn('a.pdf',res['text']);self.assertIn('2 張圖片未能顯示',res['text'])
         self.assertEqual(calls[0][5:8],['homework','100','201'])
+        self.assertNotIn('--due',calls[0])
         forum_res=brief.screenshot(config,workflow,'作業系統','點名名單',run=fake_run,now='2026-12-03T23:00:00+08:00')
         self.assertEqual(calls[1][5:8],['forum','100','301']);self.assertEqual(len(forum_res['files']),1)
+        ann_res=brief.screenshot(config,workflow,'作業系統','補課公告',run=fake_run,now='2026-12-03T23:00:00+08:00')
+        self.assertEqual(calls[2][5:8],['announcement','100','401']);self.assertEqual(len(ann_res['files']),1)
+        self.assertEqual(brief.screenshot(config,workflow,'微積分',run=fake_run)['error'],'course_not_found')
+        self.assertEqual(brief.screenshot(config,workflow,'作業系統','不存在項目',run=fake_run)['error'],'item_not_found')
         def fail_run(cmd):
             return type('R',(),{'returncode':1,'stdout':b'{"ok":false,"error":"AuthError","message":"login expired"}','stderr':b''})()
         bad=brief.screenshot(config,workflow,'作業系統','作業5',run=fail_run,now='2026-12-03T23:00:00+08:00')
@@ -630,6 +663,7 @@ class CourseQuestionTests(unittest.TestCase):
         with patch.object(plugin,'load',return_value=(config,workflow)):plugin.register(ctx)
         context=ctx.hooks['pre_llm_call'](platform='telegram',user_message='你不能直接截圖給我看嗎')['context']
         self.assertIn('action=screenshot',context)
+        self.assertFalse(plugin.academic_question(workflow,'遊戲畫面卡住'))
 
     def test_course_question_triggers_the_course_rule(self):
         # "體育課在哪裡上課" matched no topic word, so the bot spent 3.5 minutes searching files and logs.

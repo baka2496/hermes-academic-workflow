@@ -7,7 +7,8 @@ Runs with the FJU-TronClass-MCP virtualenv (holds the authenticated HTTP client 
 Prints one JSON line. Fetches the exact HTML from TronClass, inlines authenticated TronClass images,
 sanitizes active scripts/tags, blocks external requests, and captures a retina PNG of the card.
 """
-from html import escape
+from datetime import datetime, timedelta, timezone
+from html import escape, unescape
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 import argparse
@@ -18,8 +19,10 @@ import mimetypes
 import re
 import sys
 
+TAIPEI = timezone(timedelta(hours=8))
+WEEKDAY = '一二三四五六日'
 STRIP_TAGS = re.compile(r'<\s*(script|iframe|object|embed|meta|link|base)\b[^>]*>.*?<\s*/\s*\1\s*>|<\s*(script|iframe|object|embed|meta|link|base)\b[^>]*\/?>', re.I | re.S)
-EVENT_ATTR = re.compile(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.I)
+EVENT_ATTR = re.compile(r'[\s/]+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.I)
 JS_URL = re.compile(r'(href|src)\s*=\s*(["\'])\s*javascript:[^"\']*\2', re.I)
 IMG_SRC = re.compile(r'(<img\b[^>]*?\bsrc\s*=\s*)(["\'])([^"\']+)\2', re.I)
 
@@ -168,23 +171,59 @@ def build_document(course, title, kind_label, meta_line, body_html, attachments)
 </html>"""
 
 
+def format_taipei_due(raw):
+    if not raw:
+        return '未確認'
+    try:
+        dt = datetime.fromisoformat(str(raw).replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=TAIPEI)
+        dt = dt.astimezone(TAIPEI)
+        if dt.strftime('%H:%M') == '00:00':
+            end = dt - timedelta(minutes=1)
+            return f"{end.strftime('%m/%d')}（{WEEKDAY[end.weekday()]}）24:00"
+        return f"{dt.strftime('%m/%d')}（{WEEKDAY[dt.weekday()]}）{dt.strftime('%H:%M')}"
+    except Exception:
+        return '未確認'
+
+
+def extract_author(detail):
+    who = detail.get('created_by') if isinstance(detail, dict) else None
+    if isinstance(who, dict):
+        name = str(who.get('name') or who.get('username') or '').strip()
+        if name:
+            return name
+    elif isinstance(who, str) and who.strip():
+        return who.strip()
+    return '未確認'
+
+
 async def inline_tronclass_images(html_body, http, base_url):
     base_host = urlparse(base_url).netloc.lower()
     matches = list(IMG_SRC.finditer(html_body))
     if not matches:
-        return html_body
+        return html_body, 0
     replacements = {}
-    for m in matches[:10]:
-        raw_src = m.group(3).strip()
-        if raw_src.startswith('data:') or raw_src in replacements:
+    failed = 0
+    for idx, m in enumerate(matches):
+        raw_attr = m.group(3)
+        raw_src = unescape(raw_attr).strip()
+        if raw_src.startswith('data:'):
+            continue
+        if raw_attr in replacements:
+            continue
+        if idx >= 10:
+            failed += 1
             continue
         full = urljoin(base_url + '/', raw_src)
         parsed = urlparse(full)
         if parsed.scheme not in {'http', 'https'} or parsed.netloc.lower() != base_host:
+            failed += 1
             continue
         try:
             client = getattr(http, '_client', None)
             if client is None:
+                failed += 1
                 continue
             resp = await asyncio.wait_for(client.get(full), timeout=10)
             if resp.status_code == 200 and 0 < len(resp.content) <= 5 * 1024 * 1024:
@@ -192,12 +231,15 @@ async def inline_tronclass_images(html_body, http, base_url):
                 if not ctype.startswith('image/'):
                     ctype = mimetypes.guess_type(parsed.path)[0] or 'image/png'
                 b64 = base64.b64encode(resp.content).decode('ascii')
-                replacements[raw_src] = f'data:{ctype};base64,{b64}'
+                replacements[raw_attr] = f'data:{ctype};base64,{b64}'
+            else:
+                failed += 1
         except Exception:
-            continue
+            failed += 1
     if not replacements:
-        return html_body
-    return IMG_SRC.sub(lambda m: f"{m.group(1)}{m.group(2)}{replacements.get(m.group(3).strip(), m.group(3))}{m.group(2)}", html_body)
+        return html_body, failed
+    updated = IMG_SRC.sub(lambda m: f"{m.group(1)}{m.group(2)}{replacements.get(m.group(3), m.group(3))}{m.group(2)}", html_body)
+    return updated, failed
 
 
 async def fetch_item_html(client, base_url, kind, course_id, item_id, fallback_title):
@@ -206,29 +248,39 @@ async def fetch_item_html(client, base_url, kind, course_id, item_id, fallback_t
         data = detail.get('data') if isinstance(detail.get('data'), dict) else {}
         raw_html = data.get('description') or detail.get('description') or ''
         title = detail.get('title') or fallback_title or '作業'
+        due_raw = detail.get('end_time') or data.get('end_time') or detail.get('deadline') or ''
+        meta_line = f'截止：{format_taipei_due(due_raw)}'
         uploads = [u.get('name') for u in (detail.get('uploads') or []) if isinstance(u, dict) and u.get('name')]
-        return title, raw_html, uploads, '作業'
+        return title, raw_html, uploads, '作業', meta_line
     if kind == 'forum':
         detail = await asyncio.wait_for(client._http.get_json(f'/api/topics/{item_id}'), timeout=15)
         if not isinstance(detail, dict):
             raise ValueError('forum_topic_not_found')
         raw_html = detail.get('content') or ''
         title = detail.get('title') or fallback_title or '討論區貼文'
+        meta_line = f'發文者：{extract_author(detail)}'
         uploads = [u.get('name') for u in (detail.get('uploads') or []) if isinstance(u, dict) and u.get('name')]
-        return title, raw_html, uploads, '討論區'
+        return title, raw_html, uploads, '討論區', meta_line
     if kind == 'announcement':
-        resp = await asyncio.wait_for(
-            client._http.get_json('/api/course-bulletins', params={'course_id': str(course_id), 'page': 1, 'page_size': 50}),
-            timeout=15,
-        )
-        bulletins = resp.get('bulletins') if isinstance(resp, dict) else []
-        match = next((b for b in (bulletins or []) if isinstance(b, dict) and str(b.get('id')) == str(item_id)), None)
+        match = None
+        for page in range(1, 11):
+            resp = await asyncio.wait_for(
+                client._http.get_json('/api/course-bulletins', params={'course_id': str(course_id), 'page': page, 'page_size': 50}),
+                timeout=15,
+            )
+            bulletins = resp.get('bulletins') if isinstance(resp, dict) else []
+            match = next((b for b in (bulletins or []) if isinstance(b, dict) and str(b.get('id')) == str(item_id)), None)
+            if match:
+                break
+            pages = resp.get('pages') if isinstance(resp, dict) and isinstance(resp.get('pages'), int) else 1
+            if not bulletins or page >= pages:
+                break
         if not match:
             raise ValueError('announcement_not_found')
         raw_html = match.get('content') or ''
         title = match.get('title') or fallback_title or '公告'
         uploads = [u.get('name') for u in (match.get('uploads') or []) if isinstance(u, dict) and u.get('name')]
-        return title, raw_html, uploads, '公告'
+        return title, raw_html, uploads, '公告', ''
     raise ValueError(f'unsupported_kind:{kind}')
 
 
@@ -252,7 +304,7 @@ async def render_png(doc_html, out_path):
         if browser is None:
             raise RuntimeError('no_chromium_browser: ' + ' | '.join(launch_errors))
         try:
-            page = await browser.new_page(viewport={'width': 600, 'height': 900}, device_scale_factor=2)
+            page = await browser.new_page(viewport={'width': 600, 'height': 900}, device_scale_factor=2, java_script_enabled=False)
             await page.route('**/*', lambda route: route.abort())
             await page.set_content(doc_html, wait_until='load')
             await page.locator('#card').screenshot(path=str(out))
@@ -266,19 +318,26 @@ async def main(args):
     from fju_tronclass.cli._helpers import build_client
     from fju_tronclass.config import get_settings
     base_url = get_settings().tronclass_base_url.rstrip('/')
+    failed_images = 0
     async with build_client() as client:
-        title, raw_html, uploads, kind_label = await fetch_item_html(
+        title, raw_html, uploads, kind_label, meta_line = await fetch_item_html(
             client, base_url, args.kind, args.course_id, args.item_id, args.title
         )
         cleaned = sanitize_html(raw_html)
         if cleaned:
-            cleaned = await inline_tronclass_images(cleaned, client._http, base_url)
-    meta_parts = []
-    if args.due:
-        meta_parts.append(f'截止：{args.due}')
-    doc = build_document(args.course or '課程', title, kind_label, ' · '.join(meta_parts), cleaned, uploads)
+            cleaned, failed_images = await inline_tronclass_images(cleaned, client._http, base_url)
+    doc = build_document(args.course or '課程', title, kind_label, meta_line, cleaned, uploads)
     out = await render_png(doc, args.out_png)
-    return dict(ok=True, path=str(out), title=title, course=args.course, kind=args.kind, has_html=bool(cleaned), attachments=uploads)
+    return dict(
+        ok=True,
+        path=str(out),
+        title=title,
+        course=args.course,
+        kind=args.kind,
+        has_html=bool(cleaned),
+        failed_images=failed_images,
+        attachments=uploads,
+    )
 
 
 if __name__ == '__main__':
