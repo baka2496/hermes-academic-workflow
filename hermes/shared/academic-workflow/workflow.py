@@ -139,6 +139,7 @@ class AcademicWorkflow:
             item={k:v for k,v in raw.items() if k not in {'annotation','observed_at'}}
             annotation=raw.get('annotation') or {}
             if annotation.get('alias_of'):continue
+            if item.get('kind') in {'forum','material'} and annotation.get('actionable') is not True:continue
             if item.get('needs_interpretation') and annotation.get('actionable') is not True:continue
             item.update(annotation)
             related=[x for x in inbox if (x.get('annotation') or {}).get('alias_of')==item['key']]

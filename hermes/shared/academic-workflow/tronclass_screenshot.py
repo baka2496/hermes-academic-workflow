@@ -356,9 +356,12 @@ async def render_live_page(url, base_url, cookies, out_path):
             await page.route('**/*', _filter)
             await page.goto(url, wait_until='networkidle', timeout=25000)
             await page.wait_for_timeout(1200)
-            if 'login' in page.url.lower() or 'sso' in page.url.lower():
+            has_pw_input = await page.locator('input[type="password"]').count() > 0
+            if 'login' in page.url.lower() or 'sso' in page.url.lower() or has_pw_input:
                 raise RuntimeError('tronclass_session_expired')
-            await page.screenshot(path=str(out), full_page=True)
+            scroll_h = await page.evaluate('() => Math.max(document.body.scrollHeight, document.documentElement.scrollHeight, 900)')
+            clip_h = min(int(scroll_h), 2600)
+            await page.screenshot(path=str(out), full_page=True, clip={'x': 0, 'y': 0, 'width': 1100, 'height': clip_h})
         finally:
             await browser.close()
     return out

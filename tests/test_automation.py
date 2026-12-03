@@ -665,33 +665,51 @@ class CourseQuestionTests(unittest.TestCase):
         self.assertIn('action=screenshot',context)
         self.assertIn('action=read_attachment',context)
         self.assertFalse(plugin.academic_question(workflow,'遊戲畫面卡住'))
-        # Live page screenshot route (score/grades page).
+        # Live page screenshot route (score/grades page), while matching announcement title beats page alias.
         page_res=brief.screenshot(config,workflow,'作業系統','成績頁',run=fake_run,now='2026-12-03T23:00:00+08:00')
         self.assertEqual(calls[3][5:8],['page','100','score']);self.assertEqual(len(page_res['files']),1)
+        workflow.ingest('tronclass','100_ann',[dict(id='announcement:100:402',kind='announcement',course='作業系統',title='期中成績公告',description='已公布')],complete=True)
+        ann_score=brief.screenshot(config,workflow,'作業系統','期中成績公告',run=fake_run,now='2026-12-03T23:00:00+08:00')
+        self.assertEqual(calls[4][5:8],['announcement','100','402']);self.assertEqual(len(ann_score['files']),1)
 
     def test_course_shows_upcoming_homework_and_materials_and_read_attachment_searches_text(self):
-        import brief
+        import brief,zipfile
         rows=[
             dict(id='homework:100:202',kind='homework',course='作業系統',title='作業6',
                  description='CH9: 6, 7',start_at='2026-12-14T00:00:00+08:00',
                  due_at='2027-01-08T00:00:00+08:00',submitted=False,closed=True),
+            dict(id='homework:100:203',kind='homework',course='作業系統',title='已繳作業',
+                 description='done',start_at='2026-12-14T00:00:00+08:00',submitted=True,closed=True),
             dict(id='material:100:501',kind='material',course='作業系統',title='點名冊',
                  published_at='2026-12-01T10:00:00+08:00',
                  source_requirements=dict(attachments=[dict(id=701,name='roster.txt')])),
         ]
         workflow=AcademicWorkflow(fixture_root());workflow.ingest('tronclass','100',rows,complete=True)
+        self.assertFalse(any(x.get('kind')=='material' for x in workflow.agenda(now='2026-12-04T00:00:00+08:00')))
         ctext=brief.course(workflow,'作業系統',now='2026-12-04T00:00:00+08:00')['text']
         self.assertIn('📅 尚未開放作業',ctext);self.assertIn('作業6',ctext);self.assertIn('CH9: 6, 7',ctext)
+        self.assertNotIn('已繳作業',ctext)
         self.assertIn('📁 課程教材',ctext);self.assertIn('📎 roster.txt',ctext)
         def dl_run(args):
             dest=Path(args[args.index('-d')+1]);dest.mkdir(parents=True,exist_ok=True)
-            (dest/'roster.txt').write_text('序號 學號 姓名\n131 413610000 張三\n132 413610381 測試同學\n133 413610999 李四\n',encoding='utf-8')
+            (dest/'roster.txt').write_text('序號 學號 姓名\n131 413610381 測試同學\n132 414021393 侯同學\n',encoding='utf-8')
             return type('R',(),{'returncode':0,'stderr':b''})()
         cfg={'tronclass_repo':str(workflow.root/'tc')}
         found=brief.read_attachment(cfg,workflow,'作業系統','點名冊',query='413610381',run=dl_run,now='2026-12-04T00:00:00+08:00')
-        self.assertIn('132 413610381',found['text']);self.assertEqual(len(found['matches']),1)
+        self.assertIn('131 413610381',found['text']);self.assertIn('命中 1 筆',found['text'])
+        partial=brief.read_attachment(cfg,workflow,'作業系統','點名冊',query='413610381 別人',run=dl_run,now='2026-12-04T00:00:00+08:00')
+        self.assertIn('僅部分關鍵字符合，未確認',partial['text'])
         missed=brief.read_attachment(cfg,workflow,'作業系統','點名冊',query='999999999',run=dl_run,now='2026-12-04T00:00:00+08:00')
         self.assertIn('找不到',missed['text']);self.assertEqual(missed['matches'],[])
+        # _extract_file_pages handles DOCX and unsupported binary formats cleanly.
+        docx_path=workflow.root/'sample.docx'
+        with zipfile.ZipFile(docx_path,'w') as zf:
+            zf.writestr('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>期末報告說明</w:t></w:r></w:p></w:body></w:document>')
+        dpages,dnote=brief._extract_file_pages(docx_path)
+        self.assertEqual(dnote,'');self.assertIn('期末報告說明',dpages[0][1])
+        zip_path=workflow.root/'archive.zip';zip_path.write_bytes(b'PK')
+        _,znote=brief._extract_file_pages(zip_path)
+        self.assertIn('不支援直接擷取',znote)
 
     def test_course_question_triggers_the_course_rule(self):
         # "體育課在哪裡上課" matched no topic word, so the bot spent 3.5 minutes searching files and logs.

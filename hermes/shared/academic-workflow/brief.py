@@ -217,8 +217,10 @@ def course(workflow,name,*,now=None,announcements=3):
         for x in items:
             if x.get('course')==title and x.get('kind')=='homework' and x.get('closed') and not x.get('submitted') and x.get('start_at'):
                 try:
-                    if datetime.fromisoformat(x['start_at'])>clock:upcoming.append(x)
-                except ValueError:pass
+                    st=datetime.fromisoformat(x['start_at'])
+                    if st.tzinfo is None and clock.tzinfo is not None:st=st.replace(tzinfo=clock.tzinfo)
+                    if st>clock:upcoming.append(x)
+                except (ValueError,TypeError):pass
         if upcoming:
             lines.append('📅 尚未開放作業')
             for item in sorted(upcoming,key=lambda x:x.get('start_at') or '9999')[:3]:
@@ -359,10 +361,10 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None):
             out_sections.append(f'📄 {fname}：{note}')
             continue
         if q_low:
-            hits=[]
+            exact_hits=[];partial_hits=[];exact_count=0;partial_count=0
             for label,page_text in pages:
                 plines=page_text.splitlines()
-                matched_idx=[]
+                matched_idx=[];is_partial=False
                 for idx,ln in enumerate(plines):
                     low=ln.lower()
                     if q_low in low or (len(terms)>1 and all(t in low for t in terms)):
@@ -370,6 +372,7 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None):
                 if not matched_idx and len(terms)>1:
                     for idx,ln in enumerate(plines):
                         if any(t in ln.lower() for t in terms):matched_idx.append(idx)
+                    if matched_idx:is_partial=True
                 if matched_idx:
                     seen=set();snippets=[]
                     for idx in matched_idx[:5]:
@@ -379,11 +382,19 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None):
                         if block.strip():snippets.append(block.strip())
                     if snippets:
                         hit_text=f'[{label}]\n'+'\n---\n'.join(snippets)
-                        hits.append(hit_text);all_matches.append(dict(file=fname,page=label,excerpt=hit_text))
-            if hits:
-                joined='\n\n'.join(hits)
+                        if is_partial:
+                            partial_hits.append(hit_text);partial_count+=len(matched_idx)
+                        else:
+                            exact_hits.append(hit_text);exact_count+=len(matched_idx)
+                        all_matches.append(dict(file=fname,page=label,partial=is_partial,excerpt=hit_text))
+            if exact_hits:
+                joined='\n\n'.join(exact_hits)
                 if len(joined)>2800:joined=joined[:2800]+'\n…（結果較長已截斷）'
-                out_sections.append(f'📄 {fname}（共 {len(pages)} 頁，搜尋「{q}」命中 {len(hits)} 處）：\n{joined}')
+                out_sections.append(f'📄 {fname}（共 {len(pages)} 頁，搜尋「{q}」命中 {exact_count} 筆）：\n{joined}')
+            elif partial_hits:
+                joined='\n\n'.join(partial_hits)
+                if len(joined)>2800:joined=joined[:2800]+'\n…（結果較長已截斷）'
+                out_sections.append(f'📄 {fname}（共 {len(pages)} 頁，⚠️ 僅部分關鍵字符合，未確認為同一筆，請核對，共 {partial_count} 處）：\n{joined}')
             else:
                 out_sections.append(f'📄 {fname}（共 {len(pages)} 頁）：找不到「{q}」。')
         else:
@@ -424,32 +435,35 @@ def screenshot(config,workflow,name,title='',*,run=None,now=None):
     if not found['matched']:return dict(error='course_not_found',text=found['text'],files=[])
     clock=datetime.fromisoformat(now) if isinstance(now,str) else (now or datetime.now().astimezone())
     course_items=[x for x in workflow.inbox_items() if x.get('course') in found['matched']]
+    norm=lambda text:re.sub(r'[\s#＃【】「」]','',text or '').lower()
+    wanted=norm(title)
+    explicit_page=bool(title and re.search(r'(頁|列表|清單)$',title.strip()))
     page_match=next(((pk,pl) for pk,pl,pat in PAGE_ALIASES if title and re.search(pat,title,re.I)),None)
-    if page_match:
+    item_candidates=[x for x in course_items if _item_coords(x)]
+    if wanted:
+        matched_items=[x for x in item_candidates if wanted in norm(x.get('title'))]
+        matched_items.sort(key=lambda x:(bool(x.get('closed')),norm(x.get('title'))!=wanted,len(norm(x.get('title'))),x.get('due_at') or '9999'))
+    else:
+        open_keys={x['key'] for x in workflow.agenda(now=clock.isoformat()) if x.get('human_state')=='open'}
+        hw=sorted((x for x in item_candidates if x.get('kind')=='homework' and x.get('key') in open_keys),key=lambda x:x.get('due_at') or '9999')
+        open_cands=[x for x in item_candidates if not x.get('closed')]
+        matched_items=hw[:1] or sorted(open_cands or item_candidates,key=lambda x:x.get('published_at') or x.get('due_at') or '',reverse=True)[:1]
+    use_page=bool(page_match and (explicit_page or not matched_items))
+    if use_page:
+        primary_course=found['matched'][0]
         cid=''
-        for x in course_items:
+        for x in (i for i in course_items if i.get('course')==primary_course):
             raw_cid=str(x.get('course_id') or (x.get('source_ref') or {}).get('course_id') or '')
             if raw_cid.isdigit():cid=raw_cid;break
             coords=_item_coords(x)
             if coords:cid=coords[1];break
         if not cid:return dict(error='item_not_found',text='找不到「'+(name or '')+'」的 TronClass 課程代碼。',files=[])
-        kind,iid,item_course,item_title,item_key='page',page_match[0],found['matched'][0],page_match[1],'tronclass|page:'+cid+':'+page_match[0]
+        kind,iid,item_course,item_title,item_key='page',page_match[0],primary_course,page_match[1],'tronclass|page:'+cid+':'+page_match[0]
         safe_id='page_'+cid+'_'+page_match[0]
     else:
-        candidates=[x for x in course_items if _item_coords(x)]
-        norm=lambda text:re.sub(r'[\s#＃【】「」]','',text or '').lower()
-        wanted=norm(title)
-        open_keys={x['key'] for x in workflow.agenda(now=clock.isoformat()) if x.get('human_state')=='open'}
-        if wanted:
-            candidates=[x for x in candidates if wanted in norm(x.get('title'))]
-            candidates.sort(key=lambda x:(bool(x.get('closed')),norm(x.get('title'))!=wanted,len(norm(x.get('title'))),x.get('due_at') or '9999'))
-        else:
-            hw=sorted((x for x in candidates if x.get('kind')=='homework' and x.get('key') in open_keys),key=lambda x:x.get('due_at') or '9999')
-            open_cands=[x for x in candidates if not x.get('closed')]
-            candidates=hw[:1] or sorted(open_cands or candidates,key=lambda x:x.get('published_at') or x.get('due_at') or '',reverse=True)[:1]
-        if not candidates:
+        if not matched_items:
             return dict(error='item_not_found',text='「'+(name or '')+(' '+title if title else '')+'」在 TronClass 紀錄裡找不到可截圖的作業、公告或討論區貼文。',files=[])
-        item=candidates[0]
+        item=matched_items[0]
         kind,cid,iid=_item_coords(item)
         item_course,item_title,item_key=item.get('course') or '',item.get('title') or '',item['key']
         safe_id=re.sub(r'[^0-9A-Za-z_-]','_',item.get('id') or item_key)
