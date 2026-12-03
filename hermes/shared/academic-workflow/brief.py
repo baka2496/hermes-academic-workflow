@@ -183,11 +183,21 @@ def course(workflow,name,*,now=None,announcements=3):
             body=re.sub(r'\s+',' ',post.get('description') or '').strip() if n==0 else ''
             lines.append('• '+stamp+' '+short_title(post.get('title'),title)+('：'+body if body else ''))
             for file in files_of(post):lines.append('  📎 '+file['name'])
+        forums=sorted((x for x in items if x.get('course')==title and x.get('kind')=='forum' and not x.get('closed')),
+            key=lambda x:x.get('published_at') or '',reverse=True)[:announcements]
+        if forums:
+            lines.append('💬 討論區')
+            for post in forums:
+                day=datetime.fromisoformat(post['published_at']) if post.get('published_at') else None
+                stamp='今天' if day and day.date()==clock.date() else day.strftime('%m/%d') if day else '日期未知'
+                author=(post.get('source_requirements') or {}).get('author') or (post.get('source_ref') or {}).get('author') or '未確認'
+                lines.append('• '+stamp+' '+short_title(post.get('title'),title)+'（發文者：'+str(author)+'）')
+                for file in files_of(post):lines.append('  📎 '+file['name'])
         open_items=[x for x in workflow.agenda(now=clock.isoformat()) if x.get('course')==title and x.get('human_state')=='open']
         if open_items:
             lines.append('📝 待辦')
             shown_open=sorted(open_items,key=lambda x:x.get('due_at') or '9999')[:5]
-            non_ann=sum(1 for x in shown_open if raw.get(x['key'],{}).get('kind')!='announcement')
+            non_ann=sum(1 for x in shown_open if raw.get(x['key'],{}).get('kind') not in {'announcement','forum'})
             desc_limit=min(1500,max(300,2400//max(1,non_ann)))
             for item in shown_open:
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
@@ -198,7 +208,7 @@ def course(workflow,name,*,now=None,announcements=3):
                 for file in files_of(source):lines.append('  📎 '+file['name'])
                 # 12/03: OS HW5 had its textbook problem numbers in description, but course() only printed
                 # the title and due date, so the bot told the owner no problem numbers were listed.
-                if source.get('kind')!='announcement':
+                if source.get('kind') not in {'announcement','forum'}:
                     desc=re.sub(r'\s+',' ',source.get('description') or (source.get('source_requirements') or {}).get('description') or '').strip()
                     if desc:
                         if len(desc)>desc_limit:desc=desc[:desc_limit]+'…（內容較長，完整原文可用 action=source, key='+item['key']+' 查詢）'

@@ -563,6 +563,9 @@ class CourseQuestionTests(unittest.TestCase):
             dict(id='announcement:c1:1',kind='announcement',course='系統概論',title='課程公告',
                  description='詳見附件',published_at='2026-11-25T10:00:00+08:00',
                  source_requirements=dict(attachments=[dict(id=901,name='syllabus.pdf')])),
+            dict(id='forum:c1:8',kind='forum',course='系統概論',title='同學提問',
+                 description='請問期中考範圍',published_at='2026-11-26T10:00:00+08:00',
+                 source_requirements=dict(author='林同學',attachments=[dict(id=908,name='note.pdf')])),
             dict(id='homework:c1:2',kind='homework',course='系統概論',title='作業5',
                  description='',source_requirements=dict(description='1. CH8: 3, 9, 12\n2. 實作排程演算法',
                  attachments=[dict(id=902,name='hw5.pdf')]),
@@ -575,6 +578,10 @@ class CourseQuestionTests(unittest.TestCase):
         workflow=AcademicWorkflow(fixture_root());workflow.ingest('tronclass','c1',rows,complete=True)
         text=brief.course(workflow,'系統概論',now='2026-12-03T20:00:00+08:00')['text']
         self.assertIn('📎 syllabus.pdf',text)
+        self.assertIn('💬 討論區',text)
+        self.assertIn('同學提問（發文者：林同學）',text)
+        self.assertIn('📎 note.pdf',text)
+        self.assertLess(text.index('課程公告：詳見附件'),text.index('💬 討論區'))
         self.assertIn('📎 hw5.pdf',text)
         self.assertIn('內容：1. CH8: 3, 9, 12 2. 實作排程演算法',text)
         self.assertLess(text.index('📎 hw5.pdf'),text.index('內容：1. CH8: 3, 9, 12'))

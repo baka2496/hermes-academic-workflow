@@ -85,8 +85,8 @@ PHONE_LINE=21 # characters per line in the owner's iPhone Telegram
 
 
 WEEKDAY='一二三四五六日'
-KIND={'exam':'考試','homework':'作業','announcement':'公告','email':'信件','manual':'你記的'}
-SCOPE={'exam':'考試','homework':'作業','announcement':'公告','collector':'課程','courses':'課程'}
+KIND={'exam':'考試','homework':'作業','announcement':'公告','forum':'討論區','email':'信件','manual':'你記的'}
+SCOPE={'exam':'考試','homework':'作業','announcement':'公告','forum':'討論區','collector':'課程','courses':'課程'}
 
 
 def width(text):

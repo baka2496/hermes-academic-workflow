@@ -65,6 +65,7 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
                 if path=='/api/topics/101':
                     return {'id':101,'title':'座號名單','content':'<p>請查看附件</p>',
                             'created_at':'2026-11-02T00:00:00Z',
+                            'created_by':{'name':'王老師'},
                             'uploads':[{'id':9001,'name':'roster.pdf','size':1024}]}
                 if path=='/api/topics/102':
                     return {'id':102,'title':'無附件貼文','content':'hi','uploads':None}
@@ -72,9 +73,19 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         snap=asyncio.run(collect_tronclass.collect_course_forums(FakeHttp(),'c1','測試課程','https://example.edu','1151'))
         self.assertTrue(snap['complete'])
         self.assertEqual(len(snap['items']),2)
+        self.assertEqual(snap['items'][0]['kind'],'forum')
+        self.assertEqual(snap['items'][0]['source_requirements']['author'],'王老師')
+        self.assertEqual(snap['items'][1]['source_requirements']['author'],'未確認')
         self.assertEqual(snap['items'][0]['source_requirements']['attachments'][0]['name'],'roster.pdf')
         self.assertEqual(snap['items'][1]['source_requirements']['attachments'],[])
         self.assertFalse(snap['items'][0]['needs_interpretation'])
+        # Non-dict category response or non-list topic_categories must fail with forum_categories_bad_response.
+        for bad_resp in (None,{'topic_categories':'oops'}):
+            class BadCatHttp:
+                async def get_json(self,path,params=None):return bad_resp
+            bad_snap=asyncio.run(collect_tronclass.collect_course_forums(BadCatHttp(),'c1','測試課程','https://example.edu','1151'))
+            self.assertFalse(bad_snap['complete'])
+            self.assertIn('forum_categories_bad_response',bad_snap['errors'])
         # Real HTTP 404 means no forum enabled -> complete=True, errors=[].
         class NotFoundErr(RuntimeError):
             def __init__(self):self.response=type('R',(),{'status_code':404})()

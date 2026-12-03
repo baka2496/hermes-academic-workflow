@@ -73,7 +73,7 @@ class AcademicWorkflow:
         observed_at=iso(observed_at)
         normalized=[]
         for raw in items:
-            if not raw.get('id') or raw.get('kind') not in {'homework','exam','announcement','email','manual'}:
+            if not raw.get('id') or raw.get('kind') not in {'homework','exam','announcement','forum','email','manual'}:
                 raise ValueError('Source item requires stable id and supported kind')
             item=dict(raw)
             if item.get('due_at'):item['due_at']=iso(item['due_at'])
@@ -223,7 +223,7 @@ class AcademicWorkflow:
             for item in agenda:
                 if active>=limit:break
                 if item['human_complete'] or item['human_state']=='closed':continue
-                if item['kind'] in {'announcement','email'} and item.get('actionable') is not True:continue
+                if item['kind'] in {'announcement','forum','email'} and item.get('actionable') is not True:continue
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
                 if due and due<clock-timedelta(days=7):continue
                 if item['kind']=='exam' and (not due or due<=clock):continue

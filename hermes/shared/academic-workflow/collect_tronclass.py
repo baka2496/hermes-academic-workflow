@@ -63,6 +63,17 @@ def _is_http_404(exc):
     return getattr(resp,'status_code',None)==404 or getattr(resp,'status',None)==404
 
 
+def _topic_author(detail):
+    for key in ('created_by','user','author'):
+        who=detail.get(key)
+        if isinstance(who,dict):
+            name=text(who.get('name') or who.get('username') or who.get('user_no') or '')
+            if name:return name
+        elif isinstance(who,str) and text(who):
+            return text(who)
+    return '未確認'
+
+
 async def collect_course_forums(http,cid,name,base,semester):
     """Collect course discussion board topics and their attachments (e.g. seating/roll-call PDFs)."""
     scope=semester+':'+cid+':forum'
@@ -73,11 +84,13 @@ async def collect_course_forums(http,cid,name,base,semester):
         if _is_http_404(exc):
             return dict(source='tronclass',scope=scope,items=[],complete=True,errors=[])
         return dict(source='tronclass',scope=scope,items=[],complete=False,errors=['forum_categories_'+type(exc).__name__])
-    cats=resp.get('topic_categories') if isinstance(resp,dict) else []
-    if isinstance(resp,dict) and isinstance(resp.get('pages'),int) and resp['pages']>1:
+    if not isinstance(resp,dict) or not isinstance(resp.get('topic_categories'),list):
+        return dict(source='tronclass',scope=scope,items=[],complete=False,errors=['forum_categories_bad_response'])
+    cats=resp['topic_categories']
+    if isinstance(resp.get('pages'),int) and resp['pages']>1:
         truncated=True;errors.append('forum_categories_truncated')
     topics_by_id={}
-    for cat in (cats or []):
+    for cat in cats:
         if not isinstance(cat,dict):continue
         for t in (cat.get('topics') or []):
             tid=str(t.get('id')) if isinstance(t,dict) and t.get('id') is not None else ''
@@ -95,15 +108,16 @@ async def collect_course_forums(http,cid,name,base,semester):
                 continue
             content=text(detail.get('content') or '')
             title=text(detail.get('title') or '') or '討論區貼文'
+            author=_topic_author(detail)
             uploads=detail.get('uploads') or []
             if not isinstance(uploads,list):uploads=[]
             items.append(dict(
-                id=f'forum:{cid}:{tid}',kind='announcement',course=name,course_id=cid,
-                title='[討論區] '+title,description=content,due_at=None,start_at=None,
+                id=f'forum:{cid}:{tid}',kind='forum',course=name,course_id=cid,
+                title=title,description=content,due_at=None,start_at=None,
                 submitted=None,closed=None,published_at=instant(detail.get('created_at') or detail.get('updated_at')),
                 url=f'{base}/course/{cid}/forum',
-                source_ref=dict(course_id=cid,item_id=tid,kind='forum'),
-                source_requirements=dict(title=title,description=content,attachments=uploads,other_resources=[]),
+                source_ref=dict(course_id=cid,item_id=tid,kind='forum',author=author),
+                source_requirements=dict(title=title,description=content,author=author,attachments=uploads,other_resources=[]),
                 needs_interpretation=False,
             ))
         except Exception as exc:
