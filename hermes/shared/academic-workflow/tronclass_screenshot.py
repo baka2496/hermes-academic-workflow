@@ -284,25 +284,37 @@ async def fetch_item_html(client, base_url, kind, course_id, item_id, fallback_t
     raise ValueError(f'unsupported_kind:{kind}')
 
 
+PAGE_ROUTES = {
+    'score': '/course/{cid}/score',
+    'content': '/course/{cid}/content',
+    'exam': '/course/{cid}/exam',
+    'homework': '/course/{cid}/homework',
+    'forum': '/course/{cid}/forum',
+    'rollcall': '/course/{cid}/rollcall',
+    'bulletin': '/course/{cid}/content#/bulletin',
+}
+
+
+async def _launch_chromium(p):
+    launch_errors = []
+    candidates = [None] + [str(path) for path in SYSTEM_BROWSERS if path.exists()]
+    for exe in candidates:
+        try:
+            kwargs = {'headless': True}
+            if exe:
+                kwargs['executable_path'] = exe
+            return await p.chromium.launch(**kwargs)
+        except Exception as exc:
+            launch_errors.append(str(exc)[:120])
+    raise RuntimeError('no_chromium_browser: ' + ' | '.join(launch_errors))
+
+
 async def render_png(doc_html, out_path):
     from playwright.async_api import async_playwright
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as p:
-        browser = None
-        launch_errors = []
-        candidates = [None] + [str(path) for path in SYSTEM_BROWSERS if path.exists()]
-        for exe in candidates:
-            try:
-                kwargs = {'headless': True}
-                if exe:
-                    kwargs['executable_path'] = exe
-                browser = await p.chromium.launch(**kwargs)
-                break
-            except Exception as exc:
-                launch_errors.append(str(exc)[:120])
-        if browser is None:
-            raise RuntimeError('no_chromium_browser: ' + ' | '.join(launch_errors))
+        browser = await _launch_chromium(p)
         try:
             page = await browser.new_page(viewport={'width': 600, 'height': 900}, device_scale_factor=2, java_script_enabled=False)
             await page.route('**/*', lambda route: route.abort())
@@ -313,11 +325,59 @@ async def render_png(doc_html, out_path):
     return out
 
 
+async def render_live_page(url, base_url, cookies, out_path):
+    from playwright.async_api import async_playwright
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    base_host = urlparse(base_url).netloc.lower()
+    allowed_suffixes = (base_host, '.fju.edu.tw', '.tronclass.com.tw')
+    async with async_playwright() as p:
+        browser = await _launch_chromium(p)
+        try:
+            context = await browser.new_context(viewport={'width': 1100, 'height': 900}, device_scale_factor=2)
+            pw_cookies = []
+            for c in cookies:
+                domain = getattr(c, 'domain', '') or base_host
+                pw_cookies.append({
+                    'name': c.name,
+                    'value': c.value,
+                    'domain': domain,
+                    'path': getattr(c, 'path', '') or '/',
+                })
+            if pw_cookies:
+                await context.add_cookies(pw_cookies)
+            page = await context.new_page()
+            async def _filter(route):
+                host = urlparse(route.request.url).netloc.lower()
+                if not host or host == base_host or any(host.endswith(s) for s in allowed_suffixes):
+                    await route.continue_()
+                else:
+                    await route.abort()
+            await page.route('**/*', _filter)
+            await page.goto(url, wait_until='networkidle', timeout=25000)
+            await page.wait_for_timeout(1200)
+            if 'login' in page.url.lower() or 'sso' in page.url.lower():
+                raise RuntimeError('tronclass_session_expired')
+            await page.screenshot(path=str(out), full_page=True)
+        finally:
+            await browser.close()
+    return out
+
+
 async def main(args):
     sys.path.insert(0, str(Path(args.repo) / 'src'))
     from fju_tronclass.cli._helpers import build_client
     from fju_tronclass.config import get_settings
     base_url = get_settings().tronclass_base_url.rstrip('/')
+    if args.kind == 'page':
+        route_tpl = PAGE_ROUTES.get(args.item_id)
+        if not route_tpl:
+            raise ValueError(f'unsupported_page:{args.item_id}')
+        url = base_url + route_tpl.format(cid=args.course_id)
+        async with build_client() as client:
+            cookies = list(client._http._client.cookies.jar)
+        out = await render_live_page(url, base_url, cookies, args.out_png)
+        return dict(ok=True, path=str(out), title=args.title or args.item_id, course=args.course, kind='page', url=url, failed_images=0, attachments=[])
     failed_images = 0
     async with build_client() as client:
         title, raw_html, uploads, kind_label, meta_line = await fetch_item_html(
@@ -344,7 +404,7 @@ if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser()
     parser.add_argument('repo')
-    parser.add_argument('kind', choices=['homework', 'announcement', 'forum'])
+    parser.add_argument('kind', choices=['homework', 'announcement', 'forum', 'page'])
     parser.add_argument('course_id')
     parser.add_argument('item_id')
     parser.add_argument('out_png')

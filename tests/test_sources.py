@@ -123,5 +123,26 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('forum_topics_truncated',trunc['errors'])
         self.assertEqual(fetched,list(range(24,4,-1)))
 
+    def test_collect_course_materials_collects_pages_and_files_and_skips_homework(self):
+        import asyncio,collect_tronclass
+        class MatHttp:
+            async def get_json(self,path,params=None):
+                return {'activities':[
+                    {'id':1,'type':'homework','title':'HW1','uploads':[{'id':10,'name':'hw1.pdf'}]},
+                    {'id':2,'type':'online_video','title':'V1','uploads':[]},
+                    {'id':3,'type':'page','title':'課程教材','data':{'description':'<p>原文書第10版</p>'},'uploads':[]},
+                    {'id':4,'type':'material','title':'Ch1 講義','uploads':[{'id':11,'name':'ch1.pdf'}]},
+                ]}
+        snap=asyncio.run(collect_tronclass.collect_course_materials(MatHttp(),'c1','測試課程','https://example.edu','1151'))
+        self.assertTrue(snap['complete'])
+        self.assertEqual([x['id'] for x in snap['items']],['material:c1:3','material:c1:4'])
+        self.assertEqual(snap['items'][0]['kind'],'material')
+        self.assertEqual(snap['items'][0]['description'],'原文書第10版')
+        self.assertEqual(snap['items'][1]['source_requirements']['attachments'][0]['name'],'ch1.pdf')
+        class BadMatHttp:
+            async def get_json(self,path,params=None):return {'activities':'bad'}
+        bad=asyncio.run(collect_tronclass.collect_course_materials(BadMatHttp(),'c1','測試課程','https://example.edu','1151'))
+        self.assertFalse(bad['complete']);self.assertIn('material_bad_response',bad['errors'])
+
 
 if __name__=='__main__':unittest.main()

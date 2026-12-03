@@ -125,6 +125,42 @@ async def collect_course_forums(http,cid,name,base,semester):
     return dict(source='tronclass',scope=scope,items=items,complete=(not errors and not truncated),errors=errors)
 
 
+async def collect_course_materials(http,cid,name,base,semester):
+    """Collect TronClass course materials/pages/uploaded files from /activities (excluding homework/exams)."""
+    scope=semester+':'+cid+':material'
+    try:
+        resp=await asyncio.wait_for(http.get_json(f'/api/courses/{cid}/activities'),timeout=15)
+    except Exception as exc:
+        if _is_http_404(exc):
+            return dict(source='tronclass',scope=scope,items=[],complete=True,errors=[])
+        return dict(source='tronclass',scope=scope,items=[],complete=False,errors=['material_'+type(exc).__name__])
+    if not isinstance(resp,dict) or not isinstance(resp.get('activities'),list):
+        return dict(source='tronclass',scope=scope,items=[],complete=False,errors=['material_bad_response'])
+    items=[]
+    for raw in resp['activities']:
+        if not isinstance(raw,dict):continue
+        atype=str(raw.get('type') or '').lower()
+        if atype in {'homework','exam','online_video','classroom'}:continue
+        uploads=raw.get('uploads') or []
+        if not isinstance(uploads,list):uploads=[]
+        if atype not in {'material','page','web_link'} and not uploads:continue
+        aid=str(raw.get('id') or '').strip()
+        if not aid:continue
+        data=raw.get('data') if isinstance(raw.get('data'),dict) else {}
+        desc=text(data.get('description') or raw.get('description') or raw.get('content') or '')
+        title=text(raw.get('title') or '') or '課程教材'
+        items.append(dict(
+            id=f'material:{cid}:{aid}',kind='material',course=name,course_id=cid,
+            title=title,description=desc,due_at=None,start_at=None,
+            submitted=None,closed=None,published_at=instant(raw.get('updated_at') or raw.get('created_at')),
+            url=f'{base}/course/{cid}/content',
+            source_ref=dict(course_id=cid,item_id=aid,kind='material',activity_type=atype),
+            source_requirements=dict(title=title,description=desc,attachments=uploads,other_resources=[]),
+            needs_interpretation=False,
+        ))
+    return dict(source='tronclass',scope=scope,items=items,complete=True,errors=[])
+
+
 async def collect(semester):
     from fju_tronclass.cli._helpers import build_client
     from fju_tronclass.config import get_settings
@@ -172,6 +208,7 @@ async def collect(semester):
                 except Exception as exc:
                     snapshots.append(dict(source='tronclass',scope=scope,items=[],complete=False,errors=[type(exc).__name__]))
             snapshots.append(await collect_course_forums(client._http,cid,name,base,semester))
+            snapshots.append(await collect_course_materials(client._http,cid,name,base,semester))
     return dict(observed_at=datetime.now(TZ).isoformat(),semester=semester,courses=catalog,snapshots=snapshots)
 
 

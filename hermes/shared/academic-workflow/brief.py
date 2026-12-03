@@ -208,11 +208,36 @@ def course(workflow,name,*,now=None,announcements=3):
                 for file in files_of(source):lines.append('  📎 '+file['name'])
                 # 12/03: OS HW5 had its textbook problem numbers in description, but course() only printed
                 # the title and due date, so the bot told the owner no problem numbers were listed.
-                if source.get('kind') not in {'announcement','forum'}:
+                if source.get('kind') not in {'announcement','forum','material'}:
                     desc=re.sub(r'\s+',' ',source.get('description') or (source.get('source_requirements') or {}).get('description') or '').strip()
                     if desc:
                         if len(desc)>desc_limit:desc=desc[:desc_limit]+'…（內容較長，完整原文可用 action=source, key='+item['key']+' 查詢）'
                         lines.append('  內容：'+desc)
+        upcoming=[]
+        for x in items:
+            if x.get('course')==title and x.get('kind')=='homework' and x.get('closed') and not x.get('submitted') and x.get('start_at'):
+                try:
+                    if datetime.fromisoformat(x['start_at'])>clock:upcoming.append(x)
+                except ValueError:pass
+        if upcoming:
+            lines.append('📅 尚未開放作業')
+            for item in sorted(upcoming,key=lambda x:x.get('start_at') or '9999')[:3]:
+                due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
+                start=datetime.fromisoformat(item['start_at'])
+                lines.append('• '+short_title(item.get('title'),title)+'｜'+start.strftime('%m/%d')+' 開放'+(('，截止 '+when(due,clock)) if due else ''))
+                for file in files_of(item):lines.append('  📎 '+file['name'])
+                desc=re.sub(r'\s+',' ',item.get('description') or (item.get('source_requirements') or {}).get('description') or '').strip()
+                if desc:
+                    if len(desc)>400:desc=desc[:400]+'…（完整原文可用 action=source, key='+item['key']+' 查詢）'
+                    lines.append('  內容：'+desc)
+        materials=sorted((x for x in items if x.get('course')==title and x.get('kind')=='material' and not x.get('closed')),
+            key=lambda x:x.get('published_at') or '',reverse=True)
+        if materials:
+            lines.append('📁 課程教材')
+            for mat in materials[:5]:
+                lines.append('• '+short_title(mat.get('title'),title))
+                for file in files_of(mat)[:3]:lines.append('  📎 '+file['name'])
+            if len(materials)>5:lines.append('＋另有 '+str(len(materials)-5)+' 份教材')
     return dict(text='\n'.join(lines),matched=matched,checked_at=checked)
 
 
@@ -281,6 +306,93 @@ def attachment(config,workflow,name,title='',*,run=None,now=None):
         reply='回覆時每個檔案單獨一行寫 MEDIA:檔案路徑，檔案就會傳到 Telegram。')
 
 
+def _extract_file_pages(path):
+    """Return (pages: list[(page_label, text)], note: str) for PDF, DOCX, or plain text files."""
+    p=Path(path);ext=p.suffix.lower()
+    if ext=='.pdf':
+        try:
+            try:import pymupdf as fitz
+            except ImportError:import fitz
+            pages=[]
+            with fitz.open(str(p)) as doc:
+                for i,page in enumerate(doc,1):
+                    pages.append((f'第 {i} 頁',page.get_text('text',sort=True) or ''))
+            if not any(t.strip() for _,t in pages):
+                return [],'此 PDF 為掃描圖檔，無法直接擷取文字，請改用 action=attachment 傳原檔。'
+            return pages,''
+        except Exception as exc:
+            return [],f'讀取 PDF 失敗（{type(exc).__name__}）'
+    if ext=='.docx':
+        try:
+            import zipfile,xml.etree.ElementTree as ET
+            with zipfile.ZipFile(p) as zf:
+                xml_bytes=zf.read('word/document.xml')
+            root=ET.fromstring(xml_bytes)
+            ns='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+            paras=[''.join(t.text or '' for t in para.iter(ns+'t')) for para in root.iter(ns+'p')]
+            body='\n'.join(ln for ln in paras if ln.strip())
+            return ([('全文',body)],'') if body else ([],'此 DOCX 沒有可擷取文字。')
+        except Exception as exc:
+            return [],f'讀取 DOCX 失敗（{type(exc).__name__}）'
+    if ext in {'.txt','.md','.csv','.json','.py','.c','.cpp','.h','.java','.sql'}:
+        try:
+            raw=p.read_bytes()[:200000].decode('utf-8','replace')
+            return [('全文',raw)],''
+        except Exception as exc:
+            return [],f'讀取文字檔失敗（{type(exc).__name__}）'
+    return [],f'不支援直接擷取 {ext or "此格式"} 內文，請改用 action=attachment 傳原檔。'
+
+
+def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None):
+    """Download a course attachment (PDF/DOCX/text) and read or search its text for specific info (e.g. student ID/seat number)."""
+    dl=attachment(config,workflow,name,title,run=run,now=now)
+    if not dl.get('files'):
+        return dict(error='no_attachment',text=dl.get('text') or '找不到可讀取的附件。',files=[],matches=[])
+    q=(query or '').strip()
+    q_low=q.lower()
+    terms=[t for t in re.split(r'\s+',q_low) if t]
+    out_sections=[];all_matches=[]
+    for fpath in dl['files']:
+        fname=Path(fpath).name
+        pages,note=_extract_file_pages(fpath)
+        if note:
+            out_sections.append(f'📄 {fname}：{note}')
+            continue
+        if q_low:
+            hits=[]
+            for label,page_text in pages:
+                plines=page_text.splitlines()
+                matched_idx=[]
+                for idx,ln in enumerate(plines):
+                    low=ln.lower()
+                    if q_low in low or (len(terms)>1 and all(t in low for t in terms)):
+                        matched_idx.append(idx)
+                if not matched_idx and len(terms)>1:
+                    for idx,ln in enumerate(plines):
+                        if any(t in ln.lower() for t in terms):matched_idx.append(idx)
+                if matched_idx:
+                    seen=set();snippets=[]
+                    for idx in matched_idx[:5]:
+                        lo=max(0,idx-3);hi=min(len(plines),idx+4)
+                        block='\n'.join(plines[i] for i in range(lo,hi) if i not in seen)
+                        seen.update(range(lo,hi))
+                        if block.strip():snippets.append(block.strip())
+                    if snippets:
+                        hit_text=f'[{label}]\n'+'\n---\n'.join(snippets)
+                        hits.append(hit_text);all_matches.append(dict(file=fname,page=label,excerpt=hit_text))
+            if hits:
+                joined='\n\n'.join(hits)
+                if len(joined)>2800:joined=joined[:2800]+'\n…（結果較長已截斷）'
+                out_sections.append(f'📄 {fname}（共 {len(pages)} 頁，搜尋「{q}」命中 {len(hits)} 處）：\n{joined}')
+            else:
+                out_sections.append(f'📄 {fname}（共 {len(pages)} 頁）：找不到「{q}」。')
+        else:
+            full='\n\n'.join(f'[{label}]\n{t.strip()}' for label,t in pages if t.strip())
+            if len(full)>2500:full=full[:2500]+'\n…（內容較長，可帶 query 關鍵字精準搜尋）'
+            out_sections.append(f'📄 {fname}（共 {len(pages)} 頁）：\n{full}')
+    return dict(text='\n\n'.join(out_sections),files=dl['files'],item=dl.get('item'),matches=all_matches)
+
+
 def _item_coords(item):
     ref=item.get('source_ref') if isinstance(item.get('source_ref'),dict) else {}
     kind=ref.get('kind') or item.get('kind') or ''
@@ -294,36 +406,61 @@ def _item_coords(item):
     return None
 
 
+PAGE_ALIASES=[
+    ('score','成績頁',r'成績|分數|score'),
+    ('exam','測驗頁',r'測驗|考試頁|exam'),
+    ('rollcall','點名頁',r'點名頁|出缺勤|缺曠'),
+    ('content','教材主頁',r'教材頁|課程主頁|課程內容|主頁'),
+    ('homework','作業列表頁',r'作業列表|作業清單'),
+    ('bulletin','公告列表頁',r'公告列表|公告頁'),
+    ('forum','討論區頁',r'討論區頁|討論區列表'),
+]
+
+
 def screenshot(config,workflow,name,title='',*,run=None,now=None):
-    """Render a TronClass homework, announcement, or forum post into a clean PNG screenshot."""
+    """Render a TronClass homework/announcement/forum card or live course page (grades/exams/materials/etc.) as PNG."""
     import subprocess
     found=course(workflow,name,now=now)
     if not found['matched']:return dict(error='course_not_found',text=found['text'],files=[])
     clock=datetime.fromisoformat(now) if isinstance(now,str) else (now or datetime.now().astimezone())
-    candidates=[x for x in workflow.inbox_items() if x.get('course') in found['matched'] and _item_coords(x)]
-    norm=lambda text:re.sub(r'[\s#＃【】「」]','',text or '').lower()
-    wanted=norm(title)
-    open_keys={x['key'] for x in workflow.agenda(now=clock.isoformat()) if x.get('human_state')=='open'}
-    if wanted:
-        candidates=[x for x in candidates if wanted in norm(x.get('title'))]
-        candidates.sort(key=lambda x:(bool(x.get('closed')),norm(x.get('title'))!=wanted,len(norm(x.get('title'))),x.get('due_at') or '9999'))
+    course_items=[x for x in workflow.inbox_items() if x.get('course') in found['matched']]
+    page_match=next(((pk,pl) for pk,pl,pat in PAGE_ALIASES if title and re.search(pat,title,re.I)),None)
+    if page_match:
+        cid=''
+        for x in course_items:
+            raw_cid=str(x.get('course_id') or (x.get('source_ref') or {}).get('course_id') or '')
+            if raw_cid.isdigit():cid=raw_cid;break
+            coords=_item_coords(x)
+            if coords:cid=coords[1];break
+        if not cid:return dict(error='item_not_found',text='找不到「'+(name or '')+'」的 TronClass 課程代碼。',files=[])
+        kind,iid,item_course,item_title,item_key='page',page_match[0],found['matched'][0],page_match[1],'tronclass|page:'+cid+':'+page_match[0]
+        safe_id='page_'+cid+'_'+page_match[0]
     else:
-        hw=sorted((x for x in candidates if x.get('kind')=='homework' and x.get('key') in open_keys),key=lambda x:x.get('due_at') or '9999')
-        open_cands=[x for x in candidates if not x.get('closed')]
-        candidates=hw[:1] or sorted(open_cands or candidates,key=lambda x:x.get('published_at') or x.get('due_at') or '',reverse=True)[:1]
-    if not candidates:
-        return dict(error='item_not_found',text='「'+(name or '')+(' '+title if title else '')+'」在 TronClass 紀錄裡找不到可截圖的作業、公告或討論區貼文。',files=[])
-    item=candidates[0]
-    kind,cid,iid=_item_coords(item)
+        candidates=[x for x in course_items if _item_coords(x)]
+        norm=lambda text:re.sub(r'[\s#＃【】「」]','',text or '').lower()
+        wanted=norm(title)
+        open_keys={x['key'] for x in workflow.agenda(now=clock.isoformat()) if x.get('human_state')=='open'}
+        if wanted:
+            candidates=[x for x in candidates if wanted in norm(x.get('title'))]
+            candidates.sort(key=lambda x:(bool(x.get('closed')),norm(x.get('title'))!=wanted,len(norm(x.get('title'))),x.get('due_at') or '9999'))
+        else:
+            hw=sorted((x for x in candidates if x.get('kind')=='homework' and x.get('key') in open_keys),key=lambda x:x.get('due_at') or '9999')
+            open_cands=[x for x in candidates if not x.get('closed')]
+            candidates=hw[:1] or sorted(open_cands or candidates,key=lambda x:x.get('published_at') or x.get('due_at') or '',reverse=True)[:1]
+        if not candidates:
+            return dict(error='item_not_found',text='「'+(name or '')+(' '+title if title else '')+'」在 TronClass 紀錄裡找不到可截圖的作業、公告或討論區貼文。',files=[])
+        item=candidates[0]
+        kind,cid,iid=_item_coords(item)
+        item_course,item_title,item_key=item.get('course') or '',item.get('title') or '',item['key']
+        safe_id=re.sub(r'[^0-9A-Za-z_-]','_',item.get('id') or item_key)
     folder=Path(config.get('state_dir') or workflow.root)/'screenshots'
     folder.mkdir(parents=True,exist_ok=True)
-    safe_id=re.sub(r'[^0-9A-Za-z_-]','_',item.get('id') or item['key'])
     target=folder/(safe_id+'_'+clock.strftime('%Y%m%d%H%M%S')+'.png')
     repo=Path(config['tronclass_repo'])
     python=repo/'.venv/Scripts/python.exe'
     script=Path(__file__).with_name('tronclass_screenshot.py')
     cmd=[str(python),'-X','utf8',str(script),str(repo),kind,cid,iid,str(target),
-        '--course',str(item.get('course') or ''),'--title',str(item.get('title') or '')]
+        '--course',str(item_course),'--title',str(item_title)]
     run=run or (lambda args:subprocess.run(args,capture_output=True,timeout=90,cwd=str(repo),env=cli_env(),
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
     try:
@@ -333,7 +470,7 @@ def screenshot(config,workflow,name,title='',*,run=None,now=None):
         result=json.loads(lines_out[-1]) if lines_out else dict(ok=False,error='empty_output',message='no json output')
     except Exception as exc:
         result=dict(ok=False,error=type(exc).__name__,message=str(exc)[:200])
-    label=(item.get('course') or '')+' '+(item.get('title') or '')
+    label=item_course+' '+item_title
     if not result.get('ok') or not target.exists() or target.stat().st_size<=0:
         msg=str(result.get('message') or result.get('error') or '未知錯誤')[:140]
         return dict(error='screenshot_failed',text='❌ '+label+' 截圖失敗（'+msg+'）。',files=[])
@@ -343,7 +480,7 @@ def screenshot(config,workflow,name,title='',*,run=None,now=None):
     failed_imgs=int(result.get('failed_images') or 0)
     if failed_imgs>0:notes.append('⚠️ 有 '+str(failed_imgs)+' 張圖片未能顯示，請到 TronClass 原頁確認')
     note=('（'+'；'.join(notes)+'）') if notes else ''
-    return dict(text='📸 '+label+note,files=[str(target)],item=item['key'],
+    return dict(text='📸 '+label+note,files=[str(target)],item=item_key,
         reply='回覆時單獨一行寫 MEDIA:檔案路徑，截圖就會傳到 Telegram。')
 
 
