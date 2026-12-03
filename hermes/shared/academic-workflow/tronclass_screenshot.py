@@ -1,0 +1,298 @@
+"""Render a TronClass homework, announcement, or forum post into a clean PNG screenshot.
+
+Runs with the FJU-TronClass-MCP virtualenv (holds the authenticated HTTP client and Playwright):
+
+    <tronclass venv python> -X utf8 tronclass_screenshot.py <repo> <kind> <course_id> <item_id> <out_png> [--course ...] [--title ...] [--due ...]
+
+Prints one JSON line. Fetches the exact HTML from TronClass, inlines authenticated TronClass images,
+sanitizes active scripts/tags, blocks external requests, and captures a retina PNG of the card.
+"""
+from html import escape
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+import argparse
+import asyncio
+import base64
+import json
+import mimetypes
+import re
+import sys
+
+STRIP_TAGS = re.compile(r'<\s*(script|iframe|object|embed|meta|link|base)\b[^>]*>.*?<\s*/\s*\1\s*>|<\s*(script|iframe|object|embed|meta|link|base)\b[^>]*\/?>', re.I | re.S)
+EVENT_ATTR = re.compile(r'\s+on[a-z]+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.I)
+JS_URL = re.compile(r'(href|src)\s*=\s*(["\'])\s*javascript:[^"\']*\2', re.I)
+IMG_SRC = re.compile(r'(<img\b[^>]*?\bsrc\s*=\s*)(["\'])([^"\']+)\2', re.I)
+
+SYSTEM_BROWSERS = [
+    Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe'),
+    Path(r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe'),
+    Path(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'),
+    Path(r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'),
+]
+
+
+def sanitize_html(raw_html):
+    cleaned = STRIP_TAGS.sub('', raw_html or '')
+    cleaned = EVENT_ATTR.sub('', cleaned)
+    cleaned = JS_URL.sub(r'\1="#"', cleaned)
+    return cleaned.strip()
+
+
+def build_document(course, title, kind_label, meta_line, body_html, attachments):
+    chips = ''.join(
+        f'<span class="chip">📎 {escape(str(name))}</span>'
+        for name in attachments if name
+    )
+    attach_block = f'<div class="attachments">{chips}</div>' if chips else ''
+    body = body_html if body_html else '<p class="empty">（此項目在 TronClass 沒有文字說明）</p>'
+    meta = f'<div class="meta">{escape(meta_line)}</div>' if meta_line else ''
+    return f"""<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    padding: 16px;
+    background: #f3f5f8;
+    font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #1f2937;
+    -webkit-font-smoothing: antialiased;
+  }}
+  #card {{
+    width: 560px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 20px 22px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  }}
+  .header {{
+    border-bottom: 1px solid #e5e7eb;
+    padding-bottom: 12px;
+    margin-bottom: 14px;
+  }}
+  .badge {{
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    color: #1d4ed8;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 999px;
+    padding: 2px 10px;
+    margin-bottom: 8px;
+  }}
+  .title {{
+    margin: 0;
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: #111827;
+    word-break: break-word;
+  }}
+  .meta {{
+    margin-top: 6px;
+    font-size: 13px;
+    color: #4b5563;
+  }}
+  .body {{
+    font-size: 15px;
+    line-height: 1.65;
+    color: #1f2937;
+    word-break: break-word;
+  }}
+  .body p {{ margin: 0 0 10px 0; }}
+  .body p:last-child {{ margin-bottom: 0; }}
+  .body pre, .body code {{
+    font-family: Consolas, "Courier New", monospace;
+    background: #f8fafc;
+    border-radius: 4px;
+  }}
+  .body pre {{
+    padding: 10px 12px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    border: 1px solid #e2e8f0;
+  }}
+  .body img {{
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+    margin: 8px 0;
+    display: block;
+  }}
+  .body table {{
+    border-collapse: collapse;
+    width: 100%;
+    margin: 10px 0;
+    font-size: 14px;
+  }}
+  .body th, .body td {{
+    border: 1px solid #cbd5e1;
+    padding: 6px 8px;
+    text-align: left;
+  }}
+  .body th {{ background: #f8fafc; }}
+  .empty {{ color: #6b7280; font-style: italic; }}
+  .attachments {{
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px dashed #e5e7eb;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }}
+  .chip {{
+    font-size: 12.5px;
+    color: #334155;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 3px 8px;
+  }}
+</style>
+</head>
+<body>
+  <div id="card">
+    <div class="header">
+      <div class="badge">{escape(course)} · {escape(kind_label)}</div>
+      <h1 class="title">{escape(title)}</h1>
+      {meta}
+    </div>
+    <div class="body">{body}</div>
+    {attach_block}
+  </div>
+</body>
+</html>"""
+
+
+async def inline_tronclass_images(html_body, http, base_url):
+    base_host = urlparse(base_url).netloc.lower()
+    matches = list(IMG_SRC.finditer(html_body))
+    if not matches:
+        return html_body
+    replacements = {}
+    for m in matches[:10]:
+        raw_src = m.group(3).strip()
+        if raw_src.startswith('data:') or raw_src in replacements:
+            continue
+        full = urljoin(base_url + '/', raw_src)
+        parsed = urlparse(full)
+        if parsed.scheme not in {'http', 'https'} or parsed.netloc.lower() != base_host:
+            continue
+        try:
+            client = getattr(http, '_client', None)
+            if client is None:
+                continue
+            resp = await asyncio.wait_for(client.get(full), timeout=10)
+            if resp.status_code == 200 and 0 < len(resp.content) <= 5 * 1024 * 1024:
+                ctype = (resp.headers.get('content-type') or '').split(';')[0].strip()
+                if not ctype.startswith('image/'):
+                    ctype = mimetypes.guess_type(parsed.path)[0] or 'image/png'
+                b64 = base64.b64encode(resp.content).decode('ascii')
+                replacements[raw_src] = f'data:{ctype};base64,{b64}'
+        except Exception:
+            continue
+    if not replacements:
+        return html_body
+    return IMG_SRC.sub(lambda m: f"{m.group(1)}{m.group(2)}{replacements.get(m.group(3).strip(), m.group(3))}{m.group(2)}", html_body)
+
+
+async def fetch_item_html(client, base_url, kind, course_id, item_id, fallback_title):
+    if kind == 'homework':
+        detail = await asyncio.wait_for(client.get_activity(int(item_id)), timeout=15)
+        data = detail.get('data') if isinstance(detail.get('data'), dict) else {}
+        raw_html = data.get('description') or detail.get('description') or ''
+        title = detail.get('title') or fallback_title or '作業'
+        uploads = [u.get('name') for u in (detail.get('uploads') or []) if isinstance(u, dict) and u.get('name')]
+        return title, raw_html, uploads, '作業'
+    if kind == 'forum':
+        detail = await asyncio.wait_for(client._http.get_json(f'/api/topics/{item_id}'), timeout=15)
+        if not isinstance(detail, dict):
+            raise ValueError('forum_topic_not_found')
+        raw_html = detail.get('content') or ''
+        title = detail.get('title') or fallback_title or '討論區貼文'
+        uploads = [u.get('name') for u in (detail.get('uploads') or []) if isinstance(u, dict) and u.get('name')]
+        return title, raw_html, uploads, '討論區'
+    if kind == 'announcement':
+        resp = await asyncio.wait_for(
+            client._http.get_json('/api/course-bulletins', params={'course_id': str(course_id), 'page': 1, 'page_size': 50}),
+            timeout=15,
+        )
+        bulletins = resp.get('bulletins') if isinstance(resp, dict) else []
+        match = next((b for b in (bulletins or []) if isinstance(b, dict) and str(b.get('id')) == str(item_id)), None)
+        if not match:
+            raise ValueError('announcement_not_found')
+        raw_html = match.get('content') or ''
+        title = match.get('title') or fallback_title or '公告'
+        uploads = [u.get('name') for u in (match.get('uploads') or []) if isinstance(u, dict) and u.get('name')]
+        return title, raw_html, uploads, '公告'
+    raise ValueError(f'unsupported_kind:{kind}')
+
+
+async def render_png(doc_html, out_path):
+    from playwright.async_api import async_playwright
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    async with async_playwright() as p:
+        browser = None
+        launch_errors = []
+        candidates = [None] + [str(path) for path in SYSTEM_BROWSERS if path.exists()]
+        for exe in candidates:
+            try:
+                kwargs = {'headless': True}
+                if exe:
+                    kwargs['executable_path'] = exe
+                browser = await p.chromium.launch(**kwargs)
+                break
+            except Exception as exc:
+                launch_errors.append(str(exc)[:120])
+        if browser is None:
+            raise RuntimeError('no_chromium_browser: ' + ' | '.join(launch_errors))
+        try:
+            page = await browser.new_page(viewport={'width': 600, 'height': 900}, device_scale_factor=2)
+            await page.route('**/*', lambda route: route.abort())
+            await page.set_content(doc_html, wait_until='load')
+            await page.locator('#card').screenshot(path=str(out))
+        finally:
+            await browser.close()
+    return out
+
+
+async def main(args):
+    sys.path.insert(0, str(Path(args.repo) / 'src'))
+    from fju_tronclass.cli._helpers import build_client
+    from fju_tronclass.config import get_settings
+    base_url = get_settings().tronclass_base_url.rstrip('/')
+    async with build_client() as client:
+        title, raw_html, uploads, kind_label = await fetch_item_html(
+            client, base_url, args.kind, args.course_id, args.item_id, args.title
+        )
+        cleaned = sanitize_html(raw_html)
+        if cleaned:
+            cleaned = await inline_tronclass_images(cleaned, client._http, base_url)
+    meta_parts = []
+    if args.due:
+        meta_parts.append(f'截止：{args.due}')
+    doc = build_document(args.course or '課程', title, kind_label, ' · '.join(meta_parts), cleaned, uploads)
+    out = await render_png(doc, args.out_png)
+    return dict(ok=True, path=str(out), title=title, course=args.course, kind=args.kind, has_html=bool(cleaned), attachments=uploads)
+
+
+if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
+    parser = argparse.ArgumentParser()
+    parser.add_argument('repo')
+    parser.add_argument('kind', choices=['homework', 'announcement', 'forum'])
+    parser.add_argument('course_id')
+    parser.add_argument('item_id')
+    parser.add_argument('out_png')
+    parser.add_argument('--course', default='')
+    parser.add_argument('--title', default='')
+    parser.add_argument('--due', default='')
+    try:
+        print(json.dumps(asyncio.run(main(parser.parse_args())), ensure_ascii=False))
+    except Exception as exc:
+        print(json.dumps(dict(ok=False, error=type(exc).__name__, message=str(exc)[:300]), ensure_ascii=False))

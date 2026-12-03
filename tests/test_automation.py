@@ -594,6 +594,43 @@ class CourseQuestionTests(unittest.TestCase):
         fetched=json.loads(tools['academic_workflow']['handler']({'action':'source','key':'tronclass|homework:c1:3'}))
         self.assertEqual(fetched['description'],long_desc)
 
+    def test_screenshot_action_renders_homework_and_sanitizes_html(self):
+        import brief,plugin,tronclass_screenshot
+        dirty='<p onclick="alert(1)">題目</p><script>evil()</script><a href="javascript:bad()">x</a><img src="/a.png">'
+        cleaned=tronclass_screenshot.sanitize_html(dirty)
+        self.assertIn('<p>題目</p>',cleaned)
+        self.assertIn('<img src="/a.png">',cleaned)
+        self.assertNotIn('<script',cleaned);self.assertNotIn('onclick',cleaned);self.assertNotIn('javascript:',cleaned)
+        rows=[
+            dict(id='homework:100:201',kind='homework',course='作業系統',title='作業5',
+                 description='CH8: 3, 9',due_at='2026-12-16T00:00:00+08:00',submitted=False,closed=False),
+            dict(id='forum:100:301',kind='forum',course='作業系統',title='點名名單',
+                 description='見附件',published_at='2026-12-01T10:00:00+08:00'),
+        ]
+        workflow=AcademicWorkflow(fixture_root());workflow.ingest('tronclass','100',rows,complete=True)
+        config={'tronclass_repo':str(workflow.root/'tc')}
+        calls=[]
+        def fake_run(cmd):
+            calls.append(cmd)
+            out=Path(cmd[8]);out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(b'\x89PNG\r\n\x1a\nfake')
+            return type('R',(),{'returncode':0,'stdout':json.dumps({'ok':True,'path':str(out),'attachments':['a.pdf']}).encode('utf-8'),'stderr':b''})()
+        res=brief.screenshot(config,workflow,'作業系統',run=fake_run,now='2026-12-03T23:00:00+08:00')
+        self.assertEqual(len(res['files']),1);self.assertTrue(Path(res['files'][0]).exists())
+        self.assertIn('MEDIA:',res['reply']);self.assertIn('a.pdf',res['text'])
+        self.assertEqual(calls[0][5:8],['homework','100','201'])
+        forum_res=brief.screenshot(config,workflow,'作業系統','點名名單',run=fake_run,now='2026-12-03T23:00:00+08:00')
+        self.assertEqual(calls[1][5:8],['forum','100','301']);self.assertEqual(len(forum_res['files']),1)
+        def fail_run(cmd):
+            return type('R',(),{'returncode':1,'stdout':b'{"ok":false,"error":"AuthError","message":"login expired"}','stderr':b''})()
+        bad=brief.screenshot(config,workflow,'作業系統','作業5',run=fail_run,now='2026-12-03T23:00:00+08:00')
+        self.assertEqual(bad['error'],'screenshot_failed');self.assertEqual(bad['files'],[])
+        tools={}
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
+            'register_tool':lambda s,**k:tools.__setitem__(k['name'],k)})()
+        with patch.object(plugin,'load',return_value=(config,workflow)):plugin.register(ctx)
+        context=ctx.hooks['pre_llm_call'](platform='telegram',user_message='你不能直接截圖給我看嗎')['context']
+        self.assertIn('action=screenshot',context)
+
     def test_course_question_triggers_the_course_rule(self):
         # "體育課在哪裡上課" matched no topic word, so the bot spent 3.5 minutes searching files and logs.
         import plugin

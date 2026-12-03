@@ -281,6 +281,73 @@ def attachment(config,workflow,name,title='',*,run=None,now=None):
         reply='回覆時每個檔案單獨一行寫 MEDIA:檔案路徑，檔案就會傳到 Telegram。')
 
 
+def _item_coords(item):
+    ref=item.get('source_ref') if isinstance(item.get('source_ref'),dict) else {}
+    kind=ref.get('kind') or item.get('kind') or ''
+    cid=str(ref.get('course_id') or item.get('course_id') or '').strip()
+    iid=str(ref.get('item_id') or '').strip()
+    if (not cid or not iid) and isinstance(item.get('id'),str):
+        m=re.match(r'^(homework|announcement|forum):(\d+):(\d+)$',item['id'])
+        if m:kind,cid,iid=m.group(1),m.group(2),m.group(3)
+    if kind in {'homework','announcement','forum'} and cid.isdigit() and iid.isdigit():
+        return kind,cid,iid
+    return None
+
+
+def screenshot(config,workflow,name,title='',*,run=None,now=None):
+    """Render a TronClass homework, announcement, or forum post into a clean PNG screenshot."""
+    import subprocess
+    found=course(workflow,name,now=now)
+    if not found['matched']:return dict(error='course_not_found',text=found['text'],files=[])
+    clock=datetime.fromisoformat(now) if isinstance(now,str) else (now or datetime.now().astimezone())
+    candidates=[x for x in workflow.inbox_items() if x.get('course') in found['matched'] and _item_coords(x)]
+    norm=lambda text:re.sub(r'[\s#＃【】「」]','',text or '').lower()
+    wanted=norm(title)
+    open_keys={x['key'] for x in workflow.agenda(now=clock.isoformat()) if x.get('human_state')=='open'}
+    if wanted:
+        candidates=[x for x in candidates if wanted in norm(x.get('title'))]
+        candidates.sort(key=lambda x:(bool(x.get('closed')),norm(x.get('title'))!=wanted,len(norm(x.get('title'))),x.get('due_at') or '9999'))
+    else:
+        hw=sorted((x for x in candidates if x.get('kind')=='homework' and x.get('key') in open_keys),key=lambda x:x.get('due_at') or '9999')
+        open_cands=[x for x in candidates if not x.get('closed')]
+        candidates=hw[:1] or sorted(open_cands or candidates,key=lambda x:x.get('published_at') or x.get('due_at') or '',reverse=True)[:1]
+    if not candidates:
+        return dict(error='item_not_found',text='「'+(name or '')+(' '+title if title else '')+'」在 TronClass 紀錄裡找不到可截圖的作業、公告或討論區貼文。',files=[])
+    item=candidates[0]
+    kind,cid,iid=_item_coords(item)
+    folder=Path(config.get('state_dir') or workflow.root)/'screenshots'
+    folder.mkdir(parents=True,exist_ok=True)
+    safe_id=re.sub(r'[^0-9A-Za-z_-]','_',item.get('id') or item['key'])
+    target=folder/(safe_id+'.png')
+    repo=Path(config['tronclass_repo'])
+    python=repo/'.venv/Scripts/python.exe'
+    script=Path(__file__).with_name('tronclass_screenshot.py')
+    due_label=''
+    if item.get('due_at'):
+        try:due_label=when(datetime.fromisoformat(item['due_at']),clock)
+        except Exception:due_label=str(item['due_at'])
+    cmd=[str(python),'-X','utf8',str(script),str(repo),kind,cid,iid,str(target),
+        '--course',str(item.get('course') or ''),'--title',str(item.get('title') or '')]
+    if due_label:cmd+=['--due',due_label]
+    run=run or (lambda args:subprocess.run(args,capture_output=True,timeout=90,cwd=str(repo),env=cli_env(),
+        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
+    try:
+        done=run(cmd)
+        out=done.stdout.decode('utf-8','replace') if isinstance(done.stdout,bytes) else str(done.stdout or '')
+        lines_out=[ln for ln in out.strip().splitlines() if ln.strip()]
+        result=json.loads(lines_out[-1]) if lines_out else dict(ok=False,error='empty_output',message='no json output')
+    except Exception as exc:
+        result=dict(ok=False,error=type(exc).__name__,message=str(exc)[:200])
+    label=(item.get('course') or '')+' '+(item.get('title') or '')
+    if not result.get('ok') or not target.exists() or target.stat().st_size<=0:
+        msg=str(result.get('message') or result.get('error') or '未知錯誤')[:140]
+        return dict(error='screenshot_failed',text='❌ '+label+' 截圖失敗（'+msg+'）。',files=[])
+    attachments=[a for a in (result.get('attachments') or []) if a]
+    note=('（另含附件：'+'、'.join(attachments)+'）') if attachments else ''
+    return dict(text='📸 '+label+note,files=[str(target)],item=item['key'],
+        reply='回覆時單獨一行寫 MEDIA:檔案路徑，截圖就會傳到 Telegram。')
+
+
 DRAFT_NOTE='⚠️ 只存成草稿，還沒正式繳交：請到 TronClass 作業頁確認檔案後按「繳交作業」。'
 
 
