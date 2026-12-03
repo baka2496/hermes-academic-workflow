@@ -557,19 +557,35 @@ class CourseQuestionTests(unittest.TestCase):
 
     def test_course_view_includes_open_homework_description_and_post_attachments(self):
         # 12/03: homework description had the textbook problem numbers, but brief.course() omitted it.
-        import brief
+        import brief,plugin
+        long_desc='題目說明：'+'A'*1600
         rows=[
             dict(id='announcement:c1:1',kind='announcement',course='系統概論',title='課程公告',
                  description='詳見附件',published_at='2026-11-25T10:00:00+08:00',
                  source_requirements=dict(attachments=[dict(id=901,name='syllabus.pdf')])),
             dict(id='homework:c1:2',kind='homework',course='系統概論',title='作業5',
-                 description='1. CH8: 3, 9, 12\n2. 實作排程演算法',
+                 description='',source_requirements=dict(description='1. CH8: 3, 9, 12\n2. 實作排程演算法',
+                 attachments=[dict(id=902,name='hw5.pdf')]),
                  due_at='2026-12-16T00:00:00+08:00',submitted=False,closed=False),
+            dict(id='homework:c1:3',kind='homework',course='系統概論',title='作業6',
+                 description=long_desc,due_at='2026-12-20T00:00:00+08:00',submitted=False,closed=False),
+            dict(id='homework:c1:4',kind='homework',course='系統概論',title='作業7',
+                 description='B'*1600,due_at='2026-12-22T00:00:00+08:00',submitted=False,closed=False),
         ]
         workflow=AcademicWorkflow(fixture_root());workflow.ingest('tronclass','c1',rows,complete=True)
         text=brief.course(workflow,'系統概論',now='2026-12-03T20:00:00+08:00')['text']
         self.assertIn('📎 syllabus.pdf',text)
+        self.assertIn('📎 hw5.pdf',text)
         self.assertIn('內容：1. CH8: 3, 9, 12 2. 實作排程演算法',text)
+        self.assertLess(text.index('📎 hw5.pdf'),text.index('內容：1. CH8: 3, 9, 12'))
+        self.assertIn('action=source, key=tronclass|homework:c1:3',text)
+        self.assertLess(len(text),4096)
+        tools={}
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
+            'register_tool':lambda s,**k:tools.__setitem__(k['name'],k)})()
+        with patch.object(plugin,'load',return_value=({},workflow)):plugin.register(ctx)
+        fetched=json.loads(tools['academic_workflow']['handler']({'action':'source','key':'tronclass|homework:c1:3'}))
+        self.assertEqual(fetched['description'],long_desc)
 
     def test_course_question_triggers_the_course_rule(self):
         # "體育課在哪裡上課" matched no topic word, so the bot spent 3.5 minutes searching files and logs.
