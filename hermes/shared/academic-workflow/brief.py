@@ -182,6 +182,7 @@ def course(workflow,name,*,now=None,announcements=3):
             # The newest one is shown whole; older ones by title, so nothing reads as complete when it is not.
             body=re.sub(r'\s+',' ',post.get('description') or '').strip() if n==0 else ''
             lines.append('• '+stamp+' '+short_title(post.get('title'),title)+('：'+body if body else ''))
+            for file in files_of(post):lines.append('  📎 '+file['name'])
         open_items=[x for x in workflow.agenda(now=clock.isoformat()) if x.get('course')==title and x.get('human_state')=='open']
         if open_items:
             lines.append('📝 待辦')
@@ -189,8 +190,16 @@ def course(workflow,name,*,now=None,announcements=3):
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
                 line='• '+short_title(item.get('title'),title)+'｜'+(when(due,clock) if due else '日期待確認')
                 lines+=[line] if width(line)<=PHONE_LINE else line.split('｜',1)[:1]+['  '+line.split('｜')[-1]]
+                source=raw.get(item['key'],{})
+                # 12/03: OS HW5 had its textbook problem numbers in description, but course() only printed
+                # the title and due date, so the bot told the owner no problem numbers were listed.
+                if source.get('kind')!='announcement':
+                    desc=re.sub(r'\s+',' ',source.get('description') or (source.get('source_requirements') or {}).get('description') or '').strip()
+                    if desc:
+                        if len(desc)>1500:desc=desc[:1500]+'…（內容較長，完整原文可用 action=source 查詢）'
+                        lines.append('  內容：'+desc)
                 # The question sheet of "HW#3" is its PDF; without the name the bot went hunting for it.
-                for file in files_of(raw.get(item['key'],{})):lines.append('  📎 '+file['name'])
+                for file in files_of(source):lines.append('  📎 '+file['name'])
     return dict(text='\n'.join(lines),matched=matched,checked_at=checked)
 
 

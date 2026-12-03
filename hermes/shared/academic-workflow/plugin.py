@@ -24,8 +24,8 @@ def academic_question(workflow,text):
     return any(len(n)>=2 and n in text.lower() for n in names)
 # "體育課在哪裡上課" matched none of the old words, so the bot searched files and logs for 3.5 minutes
 # although the announcement was already stored; action=course answers it from local data.
-COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、這門課有什麼作業時，用 action=course、key=課名，'
-             '照它的資料回答；不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
+COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名，'
+             '照它的資料（含待辦「內容：」與附件檔名）回答；不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
              '要題目、講義、附件或檔案時用 action=attachment、key=課名、text=作業或公告名稱，'
              '照它回的 files 每個檔案一行寫 MEDIA:路徑傳給本人，直接傳檔，不要先讀檔或轉文字（題目常是掃描檔）；工具回錯誤就照實說失敗，不要說已接單或另派別人。'
              # 11/18 smoke test: a pre-send agent_preferences review on every lookup made one answer take 60 s.
