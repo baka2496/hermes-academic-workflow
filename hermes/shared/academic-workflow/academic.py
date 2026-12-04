@@ -166,8 +166,8 @@ def doctor(config,workflow,*,probe=True):
     check('kanban_board',(root/'kanban/boards/command-center/kanban.db').is_file(),'執行 hermes kanban boards create command-center')
     worker=config.get('worker_profile') or 'academic-assistant'
     for profile in ('commander',worker):
-        pdir=hermes_root/'profiles'/profile
-        checks.append(dict(name='profile_'+profile,ok=pdir.is_dir(),detail=str(pdir)))
+        pdir=root/'profiles'/profile
+        check('profile_'+profile,pdir.is_dir(),'找不到 profiles/'+profile+'，請建立或更名對應 profile')
         path=root/'profiles'/profile/'config.yaml'
         text=path.read_text(encoding='utf-8') if path.is_file() else ''
         check('plugin_enabled:'+profile,'user-academic-workflow' in text,'在 profiles/'+profile+'/config.yaml 的 plugins.enabled 加入 user-academic-workflow')

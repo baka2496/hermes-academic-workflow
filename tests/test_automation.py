@@ -372,6 +372,10 @@ class InstallerTests(unittest.TestCase):
         installer.install(home,force=True)
         self.assertTrue((home/'profiles/custom-worker/plugins/user-academic-workflow/__init__.py').is_file())
         self.assertTrue(any('custom-worker' in g for g in installer.yaml_gaps(home)))
+        import academic
+        doc_res=academic.doctor({'hermes_root':str(home),'worker_profile':'custom-worker','runtime_python':sys.executable},AcademicWorkflow(fixture_root()))
+        names={c['name'] for c in doc_res['checks']}
+        self.assertIn('profile_custom-worker',names);self.assertIn('plugin_enabled:custom-worker',names)
         self.assertTrue((home/'profiles/commander/scripts/academic-coordinator.py').is_file())
         config=json.loads((home/'shared/academic-workflow/config.json').read_text(encoding='utf-8'))
         self.assertEqual(config['hermes_root'],home.as_posix())
