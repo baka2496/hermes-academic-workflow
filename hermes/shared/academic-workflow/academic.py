@@ -164,7 +164,10 @@ def doctor(config,workflow,*,probe=True):
     root=Path(config.get('hermes_root',''))
     check('tronclass_python',(Path(config.get('tronclass_repo',''))/'.venv/Scripts/python.exe').is_file(),'在 FJU-TronClass-MCP 建立 .venv 並完成登入')
     check('kanban_board',(root/'kanban/boards/command-center/kanban.db').is_file(),'執行 hermes kanban boards create command-center')
-    for profile in ('commander','academic-assistant'):
+    worker=config.get('worker_profile') or 'academic-assistant'
+    for profile in ('commander',worker):
+        pdir=hermes_root/'profiles'/profile
+        checks.append(dict(name='profile_'+profile,ok=pdir.is_dir(),detail=str(pdir)))
         path=root/'profiles'/profile/'config.yaml'
         text=path.read_text(encoding='utf-8') if path.is_file() else ''
         check('plugin_enabled:'+profile,'user-academic-workflow' in text,'在 profiles/'+profile+'/config.yaml 的 plugins.enabled 加入 user-academic-workflow')

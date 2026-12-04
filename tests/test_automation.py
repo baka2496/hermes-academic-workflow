@@ -364,6 +364,14 @@ class InstallerTests(unittest.TestCase):
         (home/'profiles/commander').mkdir(parents=True)
         report=installer.install(home)
         self.assertTrue((home/'profiles/academic-assistant/plugins/user-academic-workflow/__init__.py').is_file())
+        self.assertTrue(any('academic-assistant' in g for g in installer.yaml_gaps(home)))
+        # Custom worker_profile in config.json routes plugin install & yaml_gaps to that profile.
+        cfg_path=home/'shared/academic-workflow/config.json'
+        cfg_data=json.loads(cfg_path.read_text(encoding='utf-8'));cfg_data['worker_profile']='custom-worker'
+        cfg_path.write_text(json.dumps(cfg_data,ensure_ascii=False),encoding='utf-8')
+        installer.install(home,force=True)
+        self.assertTrue((home/'profiles/custom-worker/plugins/user-academic-workflow/__init__.py').is_file())
+        self.assertTrue(any('custom-worker' in g for g in installer.yaml_gaps(home)))
         self.assertTrue((home/'profiles/commander/scripts/academic-coordinator.py').is_file())
         config=json.loads((home/'shared/academic-workflow/config.json').read_text(encoding='utf-8'))
         self.assertEqual(config['hermes_root'],home.as_posix())

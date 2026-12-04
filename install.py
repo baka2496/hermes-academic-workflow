@@ -34,10 +34,20 @@ def files(source):
             yield path,path.relative_to(source)
 
 
+def worker_profile(home):
+    cfg=home/'shared/academic-workflow/config.json'
+    if cfg.is_file():
+        try:return json.loads(cfg.read_text(encoding='utf-8')).get('worker_profile') or 'academic-assistant'
+        except Exception:pass
+    return 'academic-assistant'
+
+
 def install(home,*,dry_run=False,force=False):
     report=dict(copied=[],unchanged=[],conflicts=[],backed_up=[])
     stamp=datetime.now().strftime('%Y%m%d%H%M%S')
-    for source,target in MAPPING:
+    worker=worker_profile(home)
+    mapping=[(s,t.replace('profiles/academic-assistant/','profiles/'+worker+'/')) for s,t in MAPPING]
+    for source,target in mapping:
         for path,relative in files(REPO/source):
             destination=home/target/relative if relative.parts else home/target
             if destination.exists() and filecmp.cmp(path,destination,shallow=False):
@@ -65,7 +75,7 @@ def install(home,*,dry_run=False,force=False):
 
 def yaml_gaps(home):
     gaps=[]
-    for profile in ('commander','academic-assistant'):
+    for profile in ('commander',worker_profile(home)):
         path=home/'profiles'/profile/'config.yaml'
         text=path.read_text(encoding='utf-8') if path.is_file() else ''
         if 'user-academic-workflow' not in text:gaps.append(profile+': plugins.enabled 缺少 user-academic-workflow')

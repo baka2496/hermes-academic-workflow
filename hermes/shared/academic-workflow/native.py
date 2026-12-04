@@ -202,7 +202,7 @@ class NativeTasks:
                     ('學業準備｜'+item.get('course','')+'｜'+item['title'],self.preparation_body(item,workspace),str(workspace),key,landing,worker,task_id,task.status))
                 kb._append_event(db,task_id,'academic_source_refreshed',{'item_key':item['key'],'revision':item['revision'],
                     'prior_key':task.idempotency_key,'idempotency_key':key,'status':landing})
-            kb.notify_task_updated(db,task_id,('title','body','workspace_path','status'))
+            kb.notify_task_updated(db,task_id,('title','body','workspace_path','status','assignee'))
         return True
 
     def submit(self,task_id,artifacts,summary):
