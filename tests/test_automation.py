@@ -363,7 +363,7 @@ class InstallerTests(unittest.TestCase):
         installer=self.load();home=fixture_root()
         (home/'profiles/commander').mkdir(parents=True)
         report=installer.install(home)
-        self.assertTrue((home/'profiles/hermes-agent/plugins/user-academic-workflow/__init__.py').is_file())
+        self.assertTrue((home/'profiles/academic-assistant/plugins/user-academic-workflow/__init__.py').is_file())
         self.assertTrue((home/'profiles/commander/scripts/academic-coordinator.py').is_file())
         config=json.loads((home/'shared/academic-workflow/config.json').read_text(encoding='utf-8'))
         self.assertEqual(config['hermes_root'],home.as_posix())

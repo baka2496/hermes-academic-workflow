@@ -22,7 +22,7 @@ MAPPING=[
     ('hermes/shared/skills/academic-workflow','shared/skills/academic-workflow'),
     ('hermes/profiles/commander/scripts/academic-coordinator.py','profiles/commander/scripts/academic-coordinator.py'),
     ('hermes/profiles/commander/plugins/user-academic-workflow','profiles/commander/plugins/user-academic-workflow'),
-    ('hermes/profiles/commander/plugins/user-academic-workflow','profiles/hermes-agent/plugins/user-academic-workflow'),
+    ('hermes/profiles/commander/plugins/user-academic-workflow','profiles/academic-assistant/plugins/user-academic-workflow'),
 ]
 SKIP={'__pycache__','config.json'}
 
@@ -65,7 +65,7 @@ def install(home,*,dry_run=False,force=False):
 
 def yaml_gaps(home):
     gaps=[]
-    for profile in ('commander','hermes-agent'):
+    for profile in ('commander','academic-assistant'):
         path=home/'profiles'/profile/'config.yaml'
         text=path.read_text(encoding='utf-8') if path.is_file() else ''
         if 'user-academic-workflow' not in text:gaps.append(profile+': plugins.enabled 缺少 user-academic-workflow')

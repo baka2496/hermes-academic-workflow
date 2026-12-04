@@ -258,7 +258,7 @@ HINTS={
     'gmail':'Gmail 讀取失敗；請檢查本機 Gmail 授權與 mail_python 環境。',
     'interpretation':'公告／信件解析服務連續失敗；請檢查 commander 的模型授權或額度，24 小時後會自動重試。',
     'verification':'產物驗證服務連續失敗；請檢查 commander 的模型授權或額度，24 小時後會自動重試。',
-    'worker':'背景準備卡因授權或非暫時性錯誤停住；請檢查 hermes-agent 的模型授權，再於看板解除封鎖。',
+    'worker':'背景準備卡因授權或非暫時性錯誤停住；請檢查 academic-assistant 的模型授權，再於看板解除封鎖。',
     'gateway':'Hermes 已自動更新，機器人自動重啟 3 次都沒換到新版，派工等功能會出錯；請在電腦執行 hermes gateway restart（不要加 -p）。',
 }
 GATEWAY_MANUAL_HINT='Hermes 已自動更新，但機器人還在跑舊版（自動重啟已關閉），派工等功能會出錯；請在電腦執行 hermes gateway restart（不要加 -p）。'

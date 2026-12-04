@@ -163,14 +163,15 @@ class NativeTasks:
         return body
 
     def create_preparation(self,item,workspace,key):
-        # A pinned model has no fallback; by default cards use hermes-agent's own model chain.
+        # A pinned model has no fallback; by default cards use academic-assistant's own model chain.
+        worker=self.config.get('worker_profile') or 'academic-assistant'
         override={}
         if self.config.get('preparation_model'):
             override=dict(model_override=self.config['preparation_model'],provider_override=self.config.get('preparation_provider'))
         with self.connection() as db:
             from hermes_cli.kanban_db import create_task
             return create_task(db,title='學業準備｜'+item.get('course','')+'｜'+item['title'],body=self.preparation_body(item,workspace),
-                assignee='hermes-agent',created_by='academic-workflow',workspace_kind='dir',workspace_path=str(workspace),
+                assignee=worker,created_by='academic-workflow',workspace_kind='dir',workspace_path=str(workspace),
                 idempotency_key=key,max_runtime_seconds=600,max_retries=3,skills=['academic-workflow'],
                 reasoning_effort='low',board='command-center',**override)
 
@@ -192,12 +193,13 @@ class NativeTasks:
                     if invalidated['terminations']:
                         raise ValueError('Academic preparation must not have running descendants')
                 landing=kb._landing_status_after_parents(db,task_id)
+                worker=self.config.get('worker_profile') or 'academic-assistant'
                 db.execute('''UPDATE tasks SET title=?,body=?,workspace_kind='dir',workspace_path=?,idempotency_key=?,
-                    status=?,assignee='hermes-agent',result=NULL,completed_at=NULL,current_run_id=NULL,
+                    status=?,assignee=?,result=NULL,completed_at=NULL,current_run_id=NULL,
                     claim_lock=NULL,claim_expires=NULL,worker_pid=NULL,worker_started_at=NULL,
                     consecutive_failures=0,last_failure_error=NULL,block_kind=NULL,block_recurrences=0
                     WHERE id=? AND status=?''',
-                    ('學業準備｜'+item.get('course','')+'｜'+item['title'],self.preparation_body(item,workspace),str(workspace),key,landing,task_id,task.status))
+                    ('學業準備｜'+item.get('course','')+'｜'+item['title'],self.preparation_body(item,workspace),str(workspace),key,landing,worker,task_id,task.status))
                 kb._append_event(db,task_id,'academic_source_refreshed',{'item_key':item['key'],'revision':item['revision'],
                     'prior_key':task.idempotency_key,'idempotency_key':key,'status':landing})
             kb.notify_task_updated(db,task_id,('title','body','workspace_path','status'))
