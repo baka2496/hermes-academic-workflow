@@ -26,7 +26,7 @@ def academic_question(workflow,text):
 # although the announcement was already stored; action=course answers it from local data.
 COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名，'
              '照它的資料（含待辦「內容：」與附件檔名）回答；不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
-             '問學校行事曆、哪天放假／停課／補假、期末考週、彈性週或每週固定課表時，用 action=calendar（text 可填日期或關鍵字），照它的資料回答，不要說找不到行事曆。'
+             '問學校行事曆、哪天放假／停課／補假、期末考週、彈性週或每週固定課表時，用 action=calendar（text 可填日期或關鍵字），照它的資料回答；工具回錯誤就照實說未確認，不要自己猜日期。'
              '要題目、講義、附件或檔案時用 action=attachment、key=課名、text=作業或公告名稱，'
              '照它回的 files 每個檔案一行寫 MEDIA:路徑傳給本人，直接傳檔；工具回錯誤就照實說失敗，不要說已接單或另派別人。'
              '要查附件 PDF／DOCX 裡面的特定資訊（例如點名表序號、分組名單、評分標準）時，用 action=read_attachment（key=課名，text=附件或貼文名稱，query=學號或關鍵字）直接查出內容回答本人。'

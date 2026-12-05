@@ -726,30 +726,48 @@ class CourseQuestionTests(unittest.TestCase):
     def test_calendar_action_reads_school_holidays_and_excludes_travel(self):
         import brief,plugin
         root=fixture_root()
+        self.assertEqual(brief.calendar({'hermes_root':str(root)})['error'],'calendar_not_found')
         cal_path=root/'shared/annual-schedule/calendar.json'
         cal_path.parent.mkdir(parents=True,exist_ok=True)
+        cal_path.write_text('{bad json',encoding='utf-8')
+        self.assertEqual(brief.calendar({'hermes_root':str(root)})['error'],'calendar_read_error')
         cal_path.write_text(json.dumps({
             'events':[
+                {'id':'cal:0','name':'已過去活動','type':'school_holiday','source_id':'fju-115-1-academic-calendar',
+                 'start':'2026-11-01T00:00:00+08:00','end':'2026-11-01T23:59:59+08:00','all_day':True},
                 {'id':'cal:1','name':'校慶補假（放假一日）','type':'school_holiday','source_id':'fju-115-1-academic-calendar',
-                 'start':'2026-12-07T00:00:00+08:00','end':'2026-12-07T23:59:59+08:00','all_day':True},
+                 'start':'2026-12-06T16:00:00Z','end':'2026-12-07T15:59:59Z','all_day':True},
+                {'id':'cal:1b','name':'春假連假','type':'school_holiday','source_id':'fju-115-1-academic-calendar',
+                 'start':'2027-04-03T00:00:00+08:00','end':'2027-04-06T23:59:59+08:00','all_day':True},
                 {'id':'cal:2','name':'115-1 學期考試','type':'exam_period','source_id':'fju-115-1-academic-calendar',
                  'date_range':{'start_date':'2026-12-28','end_date':'2026-12-31'}},
                 {'id':'cal:3','name':'115-1 休學截止日','type':'academic_calendar_deadline','source_id':'fju-115-1-academic-calendar',
                  'due':{'local_date':'2027-01-15'}},
                 {'id':'tt:1','name':'固態物理導論','type':'course','source_id':'fju-115-1-timetable','instructor':'王老師',
-                 'start':'2026-09-14T09:10:00+08:00','end':'2026-09-14T12:00:00+08:00',
-                 'recurrence':{'rrule':'FREQ=WEEKLY;BYDAY=MO'}},
+                 'start':'2026-09-14T01:10:00Z','end':'2026-09-14T04:00:00Z',
+                 'recurrence':{'rrule':'FREQ=WEEKLY;BYDAY=TU,TH'}},
+                {'id':'tt:2','name':'無循環課程','type':'course','source_id':'fju-115-1-timetable',
+                 'start':'2026-09-16T13:40:00+08:00','end':'2026-09-16T15:30:00+08:00'},
                 {'id':'tr:1','name':'烏來溫泉一日遊','type':'tentative_travel_hold','source_id':'travel-workflow',
                  'start':'2026-12-07T09:00:00+08:00'},
             ]
         },ensure_ascii=False),encoding='utf-8')
         cfg={'hermes_root':str(root)}
-        res=brief.calendar(cfg,'下禮拜一是放假嗎')
+        now='2026-12-05T23:00:00+08:00'
+        res=brief.calendar(cfg,'下禮拜一是放假嗎',now=now)
+        self.assertIn('今天：2026-12-05（六）',res['text'])
+        self.assertNotIn('已過去活動',res['text'])
         self.assertIn('2026-12-07（一）｜校慶補假（放假一日）',res['text'])
+        self.assertIn('2027-04-03（六）～2027-04-06（二）｜春假連假',res['text'])
         self.assertIn('2026-12-28（一）～2026-12-31（四）｜115-1 學期考試',res['text'])
         self.assertIn('2027-01-15（五）｜115-1 休學截止日',res['text'])
-        self.assertIn('週一 09:10–12:00｜固態物理導論',res['text'])
+        self.assertIn('週二 09:10–12:00｜固態物理導論',res['text'])
+        self.assertIn('週四 09:10–12:00｜固態物理導論',res['text'])
+        self.assertIn('週三 13:40–15:30｜無循環課程',res['text'])
         self.assertNotIn('烏來溫泉',res['text'])
+        # Explicit date query filters to matching events only.
+        by_date=brief.calendar(cfg,'12/7',now=now)
+        self.assertEqual([e['name'] for e in by_date['events']],['校慶補假（放假一日）'])
         workflow=AcademicWorkflow(fixture_root())
         tools={}
         ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
