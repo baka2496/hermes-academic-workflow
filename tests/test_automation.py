@@ -723,6 +723,44 @@ class CourseQuestionTests(unittest.TestCase):
         _,znote=brief._extract_file_pages(zip_path)
         self.assertIn('不支援直接擷取',znote)
 
+    def test_calendar_action_reads_school_holidays_and_excludes_travel(self):
+        import brief,plugin
+        root=fixture_root()
+        cal_path=root/'shared/annual-schedule/calendar.json'
+        cal_path.parent.mkdir(parents=True,exist_ok=True)
+        cal_path.write_text(json.dumps({
+            'events':[
+                {'id':'cal:1','name':'校慶補假（放假一日）','type':'school_holiday','source_id':'fju-115-1-academic-calendar',
+                 'start':'2026-12-07T00:00:00+08:00','end':'2026-12-07T23:59:59+08:00','all_day':True},
+                {'id':'cal:2','name':'115-1 學期考試','type':'exam_period','source_id':'fju-115-1-academic-calendar',
+                 'date_range':{'start_date':'2026-12-28','end_date':'2026-12-31'}},
+                {'id':'cal:3','name':'115-1 休學截止日','type':'academic_calendar_deadline','source_id':'fju-115-1-academic-calendar',
+                 'due':{'local_date':'2027-01-15'}},
+                {'id':'tt:1','name':'固態物理導論','type':'course','source_id':'fju-115-1-timetable','instructor':'王老師',
+                 'start':'2026-09-14T09:10:00+08:00','end':'2026-09-14T12:00:00+08:00',
+                 'recurrence':{'rrule':'FREQ=WEEKLY;BYDAY=MO'}},
+                {'id':'tr:1','name':'烏來溫泉一日遊','type':'tentative_travel_hold','source_id':'travel-workflow',
+                 'start':'2026-12-07T09:00:00+08:00'},
+            ]
+        },ensure_ascii=False),encoding='utf-8')
+        cfg={'hermes_root':str(root)}
+        res=brief.calendar(cfg,'下禮拜一是放假嗎')
+        self.assertIn('2026-12-07（一）｜校慶補假（放假一日）',res['text'])
+        self.assertIn('2026-12-28（一）～2026-12-31（四）｜115-1 學期考試',res['text'])
+        self.assertIn('2027-01-15（五）｜115-1 休學截止日',res['text'])
+        self.assertIn('週一 09:10–12:00｜固態物理導論',res['text'])
+        self.assertNotIn('烏來溫泉',res['text'])
+        workflow=AcademicWorkflow(fixture_root())
+        tools={}
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
+            'register_tool':lambda s,**k:tools.__setitem__(k['name'],k)})()
+        with patch.object(plugin,'load',return_value=(cfg,workflow)):plugin.register(ctx)
+        for q in ('下禮拜一是放假嗎','我之前不是有給你學校行事曆嗎'):
+            context=ctx.hooks['pre_llm_call'](platform='telegram',user_message=q)['context']
+            self.assertIn('action=calendar',context)
+        out=json.loads(tools['academic_workflow']['handler']({'action':'calendar','text':'12/7'}))
+        self.assertIn('校慶補假',out['text'])
+
     def test_course_question_triggers_the_course_rule(self):
         # "體育課在哪裡上課" matched no topic word, so the bot spent 3.5 minutes searching files and logs.
         import plugin

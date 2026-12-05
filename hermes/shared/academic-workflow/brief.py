@@ -243,6 +243,86 @@ def course(workflow,name,*,now=None,announcements=3):
     return dict(text='\n'.join(lines),matched=matched,checked_at=checked)
 
 
+def _cal_date_label(event):
+    dr=event.get('date_range') if isinstance(event.get('date_range'),dict) else {}
+    due=event.get('due') if isinstance(event.get('due'),dict) else {}
+    if event.get('start'):
+        try:
+            st=datetime.fromisoformat(event['start'])
+            base=st.strftime('%Y-%m-%d')+'（'+WEEKDAY[st.weekday()]+'）'
+            if not event.get('all_day') and event.get('end'):
+                en=datetime.fromisoformat(event['end'])
+                return st.strftime('%Y-%m-%d'),base+' '+st.strftime('%H:%M')+'–'+en.strftime('%H:%M')
+            return st.strftime('%Y-%m-%d'),base
+        except ValueError:pass
+    if dr.get('start_date'):
+        sd=str(dr['start_date']);ed=str(dr.get('end_date') or '')
+        try:
+            d1=datetime.fromisoformat(sd)
+            s1=sd+'（'+WEEKDAY[d1.weekday()]+'）'
+        except ValueError:s1=sd
+        if ed and ed!=sd:
+            try:
+                d2=datetime.fromisoformat(ed)
+                s2=ed+'（'+WEEKDAY[d2.weekday()]+'）'
+            except ValueError:s2=ed
+            return sd,s1+'～'+s2
+        return sd,s1
+    if due.get('local_date'):
+        ld=str(due['local_date'])
+        try:
+            d1=datetime.fromisoformat(ld)
+            return ld,ld+'（'+WEEKDAY[d1.weekday()]+'）'
+        except ValueError:return ld,ld
+    return '9999-99-99','日期未確認'
+
+
+def calendar(config,query='',*,now=None):
+    """Read school academic calendar (holidays, class suspensions, exam weeks) and weekly timetable from shared/annual-schedule/calendar.json (excluding travel)."""
+    path=Path(config.get('annual_calendar') or (Path(config.get('hermes_root',''))/'shared/annual-schedule/calendar.json'))
+    if not path.is_file():
+        return dict(error='calendar_not_found',text='找不到學校行事曆檔案（未確認）：'+str(path),events=[],courses=[])
+    try:
+        data=json.loads(path.read_text(encoding='utf-8'))
+    except (OSError,ValueError) as exc:
+        return dict(error='calendar_read_error',text='讀取學校行事曆失敗（'+type(exc).__name__+'）。',events=[],courses=[])
+    raw_events=data.get('events') if isinstance(data,dict) and isinstance(data.get('events'),list) else []
+    ACADEMIC_CAL_TYPES={'school_holiday','class_suspension','exam_period','flexible_learning_period','academic_calendar_deadline'}
+    cal_items=[];courses=[]
+    DAY_MAP={'MO':'週一','TU':'週二','WE':'週三','TH':'週四','FR':'週五','SA':'週六','SU':'週日'}
+    DAY_ORDER={'MO':1,'TU':2,'WE':3,'TH':4,'FR':5,'SA':6,'SU':7}
+    for e in raw_events:
+        if not isinstance(e,dict):continue
+        sid=str(e.get('source_id') or '').lower()
+        etype=str(e.get('type') or '').lower()
+        if 'travel' in sid or 'travel' in etype:continue
+        if etype in ACADEMIC_CAL_TYPES or 'academic-calendar' in sid:
+            sort_key,label=_cal_date_label(e)
+            cal_items.append(dict(sort_key=sort_key,date=label,name=clean(e.get('name')),type=etype))
+        elif etype=='course' or 'timetable' in sid:
+            rrule=str((e.get('recurrence') or {}).get('rrule') or '')
+            m=re.search(r'BYDAY=(MO|TU|WE|TH|FR|SA|SU)',rrule)
+            dcode=m.group(1) if m else ''
+            st=str(e.get('start') or '')[11:16];en=str(e.get('end') or '')[11:16]
+            courses.append(dict(order=(DAY_ORDER.get(dcode,9),st),day=DAY_MAP.get(dcode,''),
+                time=(st+'–'+en) if st and en else '',name=clean(e.get('name')),instructor=clean(e.get('instructor'))))
+    cal_items.sort(key=lambda x:x['sort_key'])
+    courses.sort(key=lambda x:x['order'])
+    q=(query or '').strip()
+    lines=['📅 學校行事曆（'+path.name+'）']
+    if cal_items:
+        for item in cal_items:
+            lines.append('• '+item['date']+'｜'+item['name'])
+    else:
+        lines.append('• 沒有校曆紀錄（未確認）')
+    show_courses=bool(courses and (not q or re.search(r'課表|星期|週[一二三四五六日]|禮拜|有沒有課|上什麼課',q) or any(c['name'] and c['name'][:2] in q for c in courses)))
+    if show_courses:
+        lines.append('🗓️ 每週固定課表')
+        for c in courses:
+            lines.append('• '+c['day']+' '+c['time']+'｜'+c['name']+('（'+c['instructor']+'）' if c['instructor'] else ''))
+    return dict(text='\n'.join(lines),events=cal_items,courses=[{k:v for k,v in c.items() if k!='order'} for c in courses],path=str(path))
+
+
 def files_of(item):
     return [x for x in ((item.get('source_requirements') or {}).get('attachments') or [])
         if isinstance(x,dict) and x.get('id') and x.get('name') and not x.get('deleted')]
