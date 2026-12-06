@@ -56,6 +56,17 @@ async def paged(http,path,array_key,params=None):
     return list(accumulated.values()),complete,errors
 
 
+async def unpaged(http,path,array_key,params=None):
+    """Fetch a flat TronClass collection endpoint that does not paginate (e.g. /api/courses/{cid}/exams)."""
+    response=await asyncio.wait_for(http.get_json(path,params=params),timeout=15)
+    if not isinstance(response,dict) or not isinstance(response.get(array_key),list):
+        raise ValueError('unexpected_collection_shape')
+    raw=response[array_key]
+    ids=[str(x['id']) for x in raw if isinstance(x,dict) and x.get('id') is not None]
+    if len(ids)!=len(raw):raise ValueError('collection_item_missing_id')
+    return raw,True,[]
+
+
 def _is_http_404(exc):
     for attr in ('status_code','status','code'):
         if getattr(exc,attr,None)==404:return True
@@ -179,7 +190,9 @@ async def collect(semester):
                 ('announcement','/api/course-bulletins','bulletins')]:
                 scope=semester+':'+cid+':'+kind
                 try:
-                    raws,complete,errors=await paged(client._http,path,key,{'course_id':cid} if kind=='announcement' else None)
+                    # /api/courses/{cid}/exams is a flat list endpoint on TronClass (never returns total/pages).
+                    if kind=='exam':raws,complete,errors=await unpaged(client._http,path,key)
+                    else:raws,complete,errors=await paged(client._http,path,key,{'course_id':cid} if kind=='announcement' else None)
                     items=[]
                     for raw in raws:
                         if kind=='announcement' and str(raw.get('course_id'))!=cid:continue

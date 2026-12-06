@@ -144,5 +144,20 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         bad=asyncio.run(collect_tronclass.collect_course_materials(BadMatHttp(),'c1','測試課程','https://example.edu','1151'))
         self.assertFalse(bad['complete']);self.assertIn('material_bad_response',bad['errors'])
 
+    def test_unpaged_exams_endpoint_is_complete_for_empty_and_populated_lists(self):
+        import asyncio,collect_tronclass
+        class EmptyExamsHttp:
+            async def get_json(self,path,params=None):return {'exams':[]}
+        raws,complete,errors=asyncio.run(collect_tronclass.unpaged(EmptyExamsHttp(),'/api/courses/c1/exams','exams'))
+        self.assertTrue(complete);self.assertEqual(raws,[]);self.assertEqual(errors,[])
+        class PopulatedExamsHttp:
+            async def get_json(self,path,params=None):return {'exams':[{'id':1,'title':'期中考'},{'id':2,'title':'期末考'}]}
+        raws2,complete2,errors2=asyncio.run(collect_tronclass.unpaged(PopulatedExamsHttp(),'/api/courses/c1/exams','exams'))
+        self.assertTrue(complete2);self.assertEqual(len(raws2),2);self.assertEqual(errors2,[])
+        class BadExamsHttp:
+            async def get_json(self,path,params=None):return {'exams':'oops'}
+        with self.assertRaises(ValueError):
+            asyncio.run(collect_tronclass.unpaged(BadExamsHttp(),'/api/courses/c1/exams','exams'))
+
 
 if __name__=='__main__':unittest.main()
