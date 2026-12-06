@@ -64,7 +64,11 @@ async def unpaged(http,path,array_key,params=None):
     raw=response[array_key]
     ids=[str(x['id']) for x in raw if isinstance(x,dict) and x.get('id') is not None]
     if len(ids)!=len(raw):raise ValueError('collection_item_missing_id')
-    return raw,True,[]
+    deduped={str(x['id']):x for x in raw}
+    total=response.get('total');pages=response.get('pages')
+    if (isinstance(total,int) and total>len(deduped)) or (isinstance(pages,int) and pages>1) or response.get('next'):
+        return list(deduped.values()),False,['possibly_paginated']
+    return list(deduped.values()),True,[]
 
 
 def _is_http_404(exc):

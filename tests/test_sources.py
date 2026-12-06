@@ -151,13 +151,21 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         raws,complete,errors=asyncio.run(collect_tronclass.unpaged(EmptyExamsHttp(),'/api/courses/c1/exams','exams'))
         self.assertTrue(complete);self.assertEqual(raws,[]);self.assertEqual(errors,[])
         class PopulatedExamsHttp:
-            async def get_json(self,path,params=None):return {'exams':[{'id':1,'title':'期中考'},{'id':2,'title':'期末考'}]}
+            async def get_json(self,path,params=None):return {'exams':[{'id':1,'title':'期中考'},{'id':1,'title':'期中考'},{'id':2,'title':'期末考'}]}
         raws2,complete2,errors2=asyncio.run(collect_tronclass.unpaged(PopulatedExamsHttp(),'/api/courses/c1/exams','exams'))
-        self.assertTrue(complete2);self.assertEqual(len(raws2),2);self.assertEqual(errors2,[])
+        self.assertTrue(complete2);self.assertEqual([x['id'] for x in raws2],[1,2]);self.assertEqual(errors2,[])
+        class PagedExamsHttp:
+            async def get_json(self,path,params=None):return {'exams':[{'id':1}],'total':5}
+        raws3,complete3,errors3=asyncio.run(collect_tronclass.unpaged(PagedExamsHttp(),'/api/courses/c1/exams','exams'))
+        self.assertFalse(complete3);self.assertEqual(errors3,['possibly_paginated']);self.assertEqual(len(raws3),1)
         class BadExamsHttp:
             async def get_json(self,path,params=None):return {'exams':'oops'}
         with self.assertRaises(ValueError):
             asyncio.run(collect_tronclass.unpaged(BadExamsHttp(),'/api/courses/c1/exams','exams'))
+        class MissingIdHttp:
+            async def get_json(self,path,params=None):return {'exams':[{'title':'no-id'}]}
+        with self.assertRaises(ValueError):
+            asyncio.run(collect_tronclass.unpaged(MissingIdHttp(),'/api/courses/c1/exams','exams'))
 
 
 if __name__=='__main__':unittest.main()
