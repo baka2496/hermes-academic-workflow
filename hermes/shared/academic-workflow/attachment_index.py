@@ -47,7 +47,37 @@ def classify_ext(filename):
     return 'unsupported'
 
 
-def extract_document_text(path):
+def _extract_pdf_via_subprocess(path, config=None):
+    """Fallback when the current venv lacks pymupdf: use mail_python (e.g. system Python 3.13 with pymupdf)."""
+    candidates = []
+    if config and config.get('mail_python'):
+        candidates.append(str(config['mail_python']))
+    from brief import cli_env
+    helper = (
+        'import json,sys;'
+        'import pymupdf as fitz;'
+        'doc=fitz.open(sys.argv[1]);'
+        'pages=[[f"第 {i} 頁",(p.get_text("text",sort=True) or "")] for i,p in enumerate(doc,1)];'
+        'print(json.dumps(pages,ensure_ascii=False))'
+    )
+    for py in candidates:
+        if not py or 'path/to' in py or not Path(py).is_file():
+            continue
+        try:
+            done = subprocess.run(
+                [py, '-X', 'utf8', '-c', helper, str(path)],
+                capture_output=True, timeout=45, env=cli_env(),
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+            if done.returncode == 0 and done.stdout.strip():
+                import json
+                return json.loads(done.stdout.decode('utf-8', 'replace').strip().splitlines()[-1])
+        except Exception:
+            continue
+    return None
+
+
+def extract_document_text(path, *, config=None):
     """Return (text, status, note) for local document files (PDF, DOCX, PPTX, plain text)."""
     p = Path(path)
     ext = p.suffix.lower()
@@ -67,6 +97,15 @@ def extract_document_text(path):
             if not joined:
                 return '', 'empty', '此 PDF 為掃描圖檔，無法直接擷取文字'
             return joined[:80000], 'ok', ''
+        except ModuleNotFoundError:
+            pages = _extract_pdf_via_subprocess(p, config=config)
+            if pages is not None:
+                parts = [f'[{lbl}]\n{txt.strip()}' for lbl, txt in pages if (txt or '').strip()]
+                joined = '\n\n'.join(parts).strip()
+                if not joined:
+                    return '', 'empty', '此 PDF 為掃描圖檔，無法直接擷取文字'
+                return joined[:80000], 'ok', ''
+            return '', 'failed', '讀取 PDF 失敗（未安裝 pymupdf）'
         except Exception as exc:
             return '', 'failed', f'讀取 PDF 失敗（{type(exc).__name__}）'
     if ext == '.docx':
@@ -240,7 +279,7 @@ def index_single_attachment(config, workflow, item, file_meta, *, download_run=N
             )
         return workflow.get_attachment_index(fid)
 
-    text, status, note = extract_document_text(path)
+    text, status, note = extract_document_text(path, config=config)
     retry = (clock + timedelta(minutes=60)).isoformat() if status == 'failed' else None
     workflow.set_attachment_index(
         fid, item_key=item_key, course=course, filename=fname, kind=kind,

@@ -310,7 +310,7 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
                 for sc,rec in att_hits[:4]:
                     parent=raw.get(rec.get('item_key'),{})
                     ptitle=(parent.get('title') or '')
-                    snip=attachment_index.search_snippet(rec.get('content',''),primary_terms+expanded_terms,max_chars=260)
+                    snip=attachment_index.search_snippet(rec.get('content',''),primary_terms+expanded_terms,max_chars=480)
                     label=(ptitle+' / ' if ptitle else '')+rec.get('filename','')+('（可能相關）' if sc[0]==0 else '')
                     lines.append('• '+label+'：'+snip)
                 if len(att_hits)>4:
