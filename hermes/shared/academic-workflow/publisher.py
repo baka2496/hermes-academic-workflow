@@ -139,7 +139,9 @@ def _format_due_display(due,clock):
 def due_line(item,clock):
     due=_to_clock_tz(item['due_at'],clock)
     shown_due,day=_format_due_display(due,clock)
+    if item.get('deadline_conflicts'):return day+'（日期矛盾，待核對）'
     if item.get('confidence')=='needs_check':return day+'（日期待核對）'
+    if due<=clock:return day+'（已過期）'
     return day+'（還有 '+countdown(shown_due,clock).replace('小時',' 小時').replace('天',' 天')+'）'
 
 
@@ -154,9 +156,9 @@ def missing_sources(workflow):
 
 
 def digest_sections(active,clock,*,shown,urgent_keys=()):
-    soon=[x for x in active if x.get('due_at') and x.get('confidence')!='needs_check'
-        and 0<(datetime.fromisoformat(x['due_at'])-clock).total_seconds()<=86400 or x['key'] in urgent_keys]
-    late=[x for x in active if x.get('due_at') and datetime.fromisoformat(x['due_at'])<=clock and x not in soon]
+    soon=[x for x in active if x.get('due_at') and x.get('confidence')!='needs_check' and not x.get('deadline_conflicts')
+        and 0<(_to_clock_tz(x['due_at'],clock)-clock).total_seconds()<=86400 or x['key'] in urgent_keys]
+    late=[x for x in active if x.get('due_at') and _to_clock_tz(x['due_at'],clock)<=clock and x not in soon]
     rest=[x for x in active if x not in soon and x not in late]
     upcoming=[x for x in rest if x.get('due_at')][:max(0,shown-len(soon))]
     left=len(rest)-len(upcoming)
@@ -185,19 +187,23 @@ def _card_due_parts(item,clock,*,is_late=False):
     import brief
     course=brief.short_course(item.get('course')) if item.get('course') else KIND.get(item.get('kind'),'')
     title=brief.short_title(item.get('title',''),item.get('course') or '')
-    tentative=item.get('confidence')=='needs_check'
     conflict=bool(item.get('deadline_conflicts'))
+    tentative=item.get('confidence')=='needs_check'
     if not item.get('due_at'):
-        return dict(course=course,title=title,due_text='日期未確認',countdown='待確認',tentative=True,conflict=conflict,kind='urgent')
+        return dict(course=course,title=title,due_text='日期未確認',countdown='待確認',tentative=not conflict,conflict=conflict,kind='urgent')
     due=_to_clock_tz(item['due_at'],clock)
     shown_due,due_text=_format_due_display(due,clock)
     hours=(shown_due-clock).total_seconds()/3600
+    if conflict:
+        return dict(course=course,title=title,due_text=due_text,countdown='',tentative=False,conflict=True,kind='upcoming')
+    if tentative:
+        return dict(course=course,title=title,due_text=due_text,countdown='',tentative=True,conflict=False,kind='upcoming')
     if is_late or due<=clock:
         return dict(course=course,title=title,due_text=due_text+' 截止',
-            countdown='已過期',tentative=tentative,conflict=conflict,kind='overdue')
-    cd='' if tentative else '還有 '+countdown(shown_due,clock).replace('小時',' 小時').replace('天',' 天')
-    kind='urgent' if (not tentative and 0<hours<=24) else 'upcoming' if hours<=14*24 else 'later'
-    return dict(course=course,title=title,due_text=due_text,countdown=cd,tentative=tentative,conflict=conflict,kind=kind)
+            countdown='已過期',tentative=False,conflict=False,kind='overdue')
+    cd='還有 '+countdown(shown_due,clock).replace('小時',' 小時').replace('天',' 天')
+    kind='urgent' if 0<hours<=24 else 'upcoming' if hours<=14*24 else 'later'
+    return dict(course=course,title=title,due_text=due_text,countdown=cd,tentative=False,conflict=False,kind=kind)
 
 
 def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=(),parked=0):
@@ -211,13 +217,16 @@ def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=
         sections.append(dict(kind='upcoming',label='接下來',items=[_card_due_parts(x,clock) for x in upcoming]))
     notes=[]
     if left:notes.append('＋另有 '+str(left)+' 項（較晚或沒日期）')
-    if any(x.get('confidence')=='needs_check' for x in late+soon+upcoming):
+    shown_items=late+soon+upcoming
+    if any(x.get('deadline_conflicts') for x in shown_items):
+        notes.append('⚠️ 標記「日期矛盾」的項目有多個不同截止日，請核對原公告')
+    if any(x.get('confidence')=='needs_check' and not x.get('deadline_conflicts') for x in shown_items):
         notes.append('＊標記「待核對」的日期由公告推導，請以原公告為準')
     if packages:notes.append('📎 附 '+str(packages)+' 份準備材料')
     if gaps:notes.append('ℹ️ '+'、'.join(gaps)+' 沒讀完整，可能漏列')
     if parked:notes.append('ℹ️ '+str(parked)+' 項準備材料卡住')
     tone='urgent' if urgent_keys or soon else 'overdue' if late else 'materials' if '新材料' in header else 'default'
-    total=len(late)+len(soon)+len(upcoming)
+    total=len(shown_items)
     subtitle='共列出 '+str(total)+' 項近期待辦' if total else '目前沒有近期截止項目'
     return dict(
         title=header,
@@ -238,14 +247,20 @@ def digest_caption(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=()
         first=soon[0]
         if not first.get('due_at'):
             parts.append('最近：'+item_label(first)+'（日期未確認）')
+        elif first.get('deadline_conflicts'):
+            parts.append('最近：'+item_label(first)+'（'+due_line(first,clock)+'）')
         elif _to_clock_tz(first['due_at'],clock)<=clock:
             _,due_text=_format_due_display(_to_clock_tz(first['due_at'],clock),clock)
             parts.append('已過期：'+item_label(first)+'（'+due_text+' 截止）')
         else:
             parts.append('最近：'+item_label(first)+'（'+due_line(first,clock)+'）')
     elif late:
-        _,due_text=_format_due_display(_to_clock_tz(late[0]['due_at'],clock),clock)
-        parts.append('已過期：'+item_label(late[0])+'（'+due_text+' 截止）')
+        first=late[0]
+        if first.get('deadline_conflicts'):
+            parts.append('最近：'+item_label(first)+'（'+due_line(first,clock)+'）')
+        else:
+            _,due_text=_format_due_display(_to_clock_tz(first['due_at'],clock),clock)
+            parts.append('已過期：'+item_label(first)+'（'+due_text+' 截止）')
     elif upcoming:
         parts.append('最近：'+item_label(upcoming[0])+'（'+due_line(upcoming[0],clock)+'）')
     else:

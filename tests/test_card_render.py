@@ -171,23 +171,96 @@ class CardRenderTests(unittest.TestCase):
         self.assertIn('12/06（日）24:00 截止', cap)
         self.assertNotIn('還有 已過期', cap)
 
-    def test_brief_card_spec_includes_trips_and_conflicts(self):
-        clock = datetime(2026, 12, 7, 8, 0, tzinfo=TAIPEI)
-        items = [
-            dict(due=datetime(2026, 12, 6, 23, 59, tzinfo=TAIPEI), course='普通物理', title='舊作業', name='普通物理 舊作業',
-                 when='12/06（日）', countdown='已過期', overdue=True, urgent=False, tentative=False, conflict=False),
-            dict(due=datetime(2026, 12, 12, 23, 59, tzinfo=TAIPEI), course='作業系統', title='專題', name='作業系統 專題',
-                 when='12/12（六）', countdown='還有 5 天', overdue=False, urgent=False, tentative=True, conflict=True),
-        ]
-        trips_list = [dict(id='t1', name='東京之旅', when='12/20–12/24', status='待決定', problems=['日期'])]
-        spec = brief.brief_card_spec(items, 0, 0, clock, days=14, trips_list=trips_list, trips_enabled=True)
-        labels = [s['label'] for s in spec['sections']]
-        self.assertIn('已過期・還沒完成', labels)
-        self.assertIn('旅遊', labels)
+        # Text digest_message & due_line also never emit "還有 已過期", and label deadline_conflicts
+        conflict_item = dict(key='u4', course='資料結構', title='期中報告', kind='homework',
+                             due_at='2026-12-08T00:00:00+08:00', confidence='verified',
+                             deadline_conflicts=['2026-12-08T00:00:00+08:00', '2026-12-10T00:00:00+08:00'])
+        msg_lines = publisher.digest_message(active + [conflict_item], clock, header='⚠️ 期限提醒', shown=5, urgent_keys={'u2'})
+        msg_text = '\n'.join(msg_lines)
+        self.assertNotIn('還有 已過期', msg_text)
+        self.assertIn('日期矛盾，待核對', msg_text)
+        spec_c = publisher.digest_card_spec([conflict_item], clock, header='📚 今日學業', shown=5)
+        self.assertEqual([s['kind'] for s in spec_c['sections']], ['upcoming'])
+        self.assertEqual(spec_c['sections'][0]['items'][0]['countdown'], '')
+        self.assertTrue(spec_c['sections'][0]['items'][0]['conflict'])
+        cap_c = publisher.digest_caption([conflict_item], clock, header='📚 今日學業', shown=5)
+        self.assertIn('日期矛盾', cap_c)
+        self.assertNotIn('還有', cap_c)
+
+    def test_brief_build_end_to_end_conflicts_needs_check_midnight_and_trips(self):
+        # End-to-end through workflow.agenda() -> brief.academic() -> brief.build(render_image=True)
+        root = fixture_root()
+        workflow = AcademicWorkflow(root)
+        workflow.ingest('tronclass', 'homework', [
+            dict(id='h_mid', kind='homework', title='作業5', course='作業系統',
+                 due_at='2026-12-16T00:00:00+08:00', submitted=False, closed=False),
+            dict(id='h_conf', kind='homework', title='專題報告', course='資料庫',
+                 due_at='2026-12-10T23:59:00+08:00', submitted=False, closed=False),
+        ], complete=True)
+        workflow.ingest('tronclass', 'announcement', [
+            dict(id='a_conf', kind='announcement', title='專題報告改期', course='資料庫',
+                 description='改成 12/12 交', needs_interpretation=True, closed=False),
+            dict(id='a_nc', kind='announcement', title='教學評量', course='體育',
+                 description='12/17 前填寫', needs_interpretation=True, closed=False),
+        ], complete=True)
+        inbox = {x['id']: x for x in workflow.inbox_items()}
+        workflow.annotate(inbox['a_conf']['key'], inbox['a_conf']['source_revision'], dict(
+            actionable=True, action='繳交', alias_of=inbox['h_conf']['key'],
+            due_at='2026-12-12T23:59:00+08:00', due_quote='12/12', confidence='needs_check'))
+        workflow.annotate(inbox['a_nc']['key'], inbox['a_nc']['source_revision'], dict(
+            actionable=True, action='填寫',
+            due_at='2026-12-17T23:59:00+08:00', due_quote='12/17', confidence='needs_check'))
+
+        trips_file = root / 'opportunities.json'
+        trips_file.write_text(json.dumps(dict(opportunities=[dict(
+            id='t1', title='東京之旅', destination='東京', outbound_date='2026-12-20', return_date='2026-12-24',
+            status='待決定', user_decision={'status': 'pending'},
+            calendar_hold_check={'details': '2026-12-24'},
+        )]), ensure_ascii=False), encoding='utf-8')
+
+        captured = []
+        def capture_runner(cmd, payload):
+            captured.append(json.loads(payload.decode('utf-8')))
+            return _fake_png_runner(cmd, payload)
+
+        cfg = dict(brief_image=True, include_trips=True, trip_opportunities=str(trips_file))
+        res = brief.build(cfg, workflow, now='2026-12-07T08:00:00+08:00', render_image=True, run=capture_runner)
+        self.assertEqual(len(res.get('files') or []), 1)
+        by_title = {x['title']: x for x in res['academic']}
+        # Conflict item: never guesses a countdown or overdue status
+        self.assertTrue(by_title['專題報告']['conflict'])
+        self.assertEqual(by_title['專題報告']['countdown'], '')
+        self.assertFalse(by_title['專題報告']['overdue'])
+        self.assertFalse(by_title['專題報告']['urgent'])
+        # needs_check item: no countdown, not overdue
+        self.assertTrue(by_title['教學評量']['tentative'])
+        self.assertEqual(by_title['教學評量']['countdown'], '')
+        # Midnight 00:00 -> 12/15 24:00
+        self.assertEqual(by_title['作業5']['when'], '12/15（二）24:00')
+
+        spec = captured[0]
         html = card_render.build_card_html(spec)
         self.assertIn('日期矛盾', html)
+        self.assertIn('待核對', html)
         self.assertIn('東京之旅', html)
-        self.assertIn('⚠️紀錄矛盾：日期', html)
+        self.assertIn('紀錄矛盾', html)
+        trip_sec = next(s for s in spec['sections'] if s['label'] == '旅遊')
+        self.assertEqual(trip_sec['items'][0]['kind'], 'upcoming')
+
+        # Missing trips file with no academic items still renders a card showing "旅遊紀錄讀不到（未確認）"
+        empty_wf = AcademicWorkflow(fixture_root())
+        captured.clear()
+        res_missing = brief.build(
+            dict(brief_image=True, include_trips=True, trip_opportunities=str(root / 'nope.json')),
+            empty_wf, now='2026-12-07T08:00:00+08:00', render_image=True, run=capture_runner,
+        )
+        self.assertEqual(len(res_missing.get('files') or []), 1)
+        self.assertIn('旅遊紀錄讀不到（未確認）', card_render.build_card_html(captured[0]))
+
+        # Concurrent calls produce distinct filenames
+        r1 = brief.build(cfg, workflow, now='2026-12-07T08:00:00+08:00', render_image=True, run=capture_runner)
+        r2 = brief.build(cfg, workflow, now='2026-12-07T08:00:00+08:00', render_image=True, run=capture_runner)
+        self.assertNotEqual(r1['files'][0], r2['files'][0])
 
     def test_publish_fallbacks_for_deleted_tampered_or_rejected_photo(self):
         for mode in ('missing', 'tampered', 'rejected'):

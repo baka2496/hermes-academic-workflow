@@ -90,10 +90,12 @@ def academic(workflow,clock,days):
         tentative=item.get('confidence')=='needs_check' or conflict
         shown_due=due-timedelta(minutes=1) if due.strftime('%H:%M')=='00:00' else due
         hours=(shown_due-clock).total_seconds()/3600
-        cd='' if (item.get('confidence')=='needs_check' and not conflict) else ('已過期' if hours<=0 else ('還有 '+str(max(1,int(hours)))+' 小時') if hours<24 else ('還有 '+str(int(hours//24))+' 天'))
+        # Never guess a countdown or overdue status when the date is unverified or conflicting.
+        is_overdue=bool(not tentative and hours<=0)
+        cd='' if tentative else ('已過期' if is_overdue else ('還有 '+str(max(1,int(hours)))+' 小時') if hours<24 else ('還有 '+str(int(hours//24))+' 天'))
         # Same rule as the overview table: a date read out of an announcement still needs checking.
         shown.append(dict(due=due,course=course,title=title,name=(course+' ' if course else '')+title,
-            when=when(due,clock),countdown=cd,overdue=bool(hours<=0),urgent=bool(not tentative and 0<hours<=24),
+            when=when(due,clock),countdown=cd,overdue=is_overdue,urgent=bool(not tentative and 0<hours<=24),
             tentative=tentative,conflict=conflict))
     return sorted(shown,key=lambda x:x['due']),later,undated
 
@@ -156,7 +158,8 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
             for t in trips_list:
                 probs=t.get('problems') or []
                 due_t=t.get('when','')+('｜'+t.get('status','') if t.get('status') else '')+('｜⚠️紀錄矛盾：'+'、'.join(probs) if probs else '')
-                t_rows.append(dict(course='旅遊',title=t.get('name',''),due_text=due_t,countdown='',tentative=False,conflict=bool(probs),kind='overdue' if probs else 'upcoming'))
+                t_rows.append(dict(course='旅遊',title=t.get('name',''),due_text=due_t,countdown='',
+                    tentative=False,conflict=bool(probs),conflict_label='紀錄矛盾',kind='upcoming'))
             sections.append(dict(kind='upcoming',label='旅遊',items=t_rows))
     notes=[]
     extra=[]
@@ -208,11 +211,12 @@ def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
             if not found:lines.append('• 沒有進行中的旅遊')
     files=[]
     reply=''
-    if render_image and config.get('brief_image',True) is not False and (items or later or undated or (include_trips and found)):
+    if render_image and config.get('brief_image',True) is not False and (items or later or undated or include_trips):
         try:
+            from uuid import uuid4
             import card_render
             folder=Path(config.get('state_dir') or workflow.root)/'cards'
-            target=folder/'brief_latest.png'
+            target=folder/('brief_'+clock.strftime('%Y%m%d%H%M%S')+'_'+uuid4().hex[:4]+'.png')
             spec=brief_card_spec(items,later,undated,clock,days=days,trips_list=found,trips_enabled=include_trips)
             saved=card_render.render_card_png(config,spec,target,run=run,timeout=15)
             if saved:

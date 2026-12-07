@@ -68,11 +68,12 @@ def build_card_html(spec):
             countdown = str(item.get('countdown') or '').strip()
             tentative = bool(item.get('tentative'))
             item_kind = str(item.get('kind') or sec_kind)
-            border_color = '#fbbf24' if tentative else SECTION_META.get(item_kind, SECTION_META['upcoming'])[0]
+            border_color = '#f87171' if item.get('conflict') else '#fbbf24' if tentative else SECTION_META.get(item_kind, SECTION_META['upcoming'])[0]
 
             pills = []
             if item.get('conflict'):
-                pills.append('<span class="pill pill-danger">日期矛盾</span>')
+                conflict_label = str(item.get('conflict_label') or '日期矛盾')
+                pills.append(f'<span class="pill pill-danger">{escape(conflict_label)}</span>')
             elif tentative:
                 pills.append('<span class="pill pill-warn">待核對</span>')
             if countdown:
