@@ -307,15 +307,16 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
             att_hits.sort(key=lambda x:(-x[0][0],-x[0][1]))
             if att_hits:
                 lines.append('📎 附件全文命中（已索引 '+str(len(cached_atts))+' 份，命中 '+str(len(att_hits))+' 份）')
-                for _,rec in att_hits[:4]:
+                for sc,rec in att_hits[:4]:
                     parent=raw.get(rec.get('item_key'),{})
                     ptitle=(parent.get('title') or '')
                     snip=attachment_index.search_snippet(rec.get('content',''),primary_terms+expanded_terms,max_chars=260)
-                    label=(ptitle+' / ' if ptitle else '')+rec.get('filename','')
+                    label=(ptitle+' / ' if ptitle else '')+rec.get('filename','')+('（可能相關）' if sc[0]==0 else '')
                     lines.append('• '+label+'：'+snip)
                 if len(att_hits)>4:
                     lines.append('＋另有 '+str(len(att_hits)-4)+' 份附件命中未列')
-            if not direct_hits and not att_hits:
+            has_primary_att=any(sc[0]>0 for sc,_ in att_hits)
+            if not direct_hits and not has_primary_att:
                 lines.append('🔎 公告搜尋「'+q+'」：共 '+str(len(all_posts))+' 篇公告無直接字面命中，改列最新公告')
                 for n,post in enumerate(all_posts[:announcements]):
                     shown_keys.add(post.get('key'))
@@ -324,14 +325,17 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
                     body=re.sub(r'\s+',' ',post.get('description') or '').strip() if n==0 else ''
                     lines.append('• '+stamp+' '+short_title(post.get('title'),title)+('：'+body if body else ''))
                     for file in files_of(post):lines.append('  📎 '+file['name'])
-            # Count any unindexed attachments in this course so the bot knows whether background indexing is still catching up.
+            # Count any unindexed or scanned-empty attachments in this course.
             all_course_fids={str(f['id']) for x in items if x.get('course')==title and not x.get('closed') for f in files_of(x) if attachment_index.classify_ext(f.get('name'))!='unsupported'}
             indexed_map=workflow.attachment_index_map() if hasattr(workflow,'attachment_index_map') else {}
             unindexed=sum(1 for fid in all_course_fids if fid not in indexed_map or indexed_map[fid].get('status')=='failed')
+            scanned=sum(1 for fid in all_course_fids if indexed_map.get(fid,{}).get('status')=='empty')
             if unindexed:
                 lines.append('ℹ️ 本課尚有 '+str(unindexed)+' 個附件待背景索引（需要即時讀取請用 action=read_attachment）')
-            # Preserve earliest 2 opening announcements for grading/syllabus queries if not already shown and no attachment hit yet.
-            if syllabus_q and all_posts and not att_hits:
+            if scanned:
+                lines.append('ℹ️ 本課另有 '+str(scanned)+' 個掃描型檔案無法直接抽字（可用 action=attachment 傳原檔查看）')
+            # Always preserve earliest 2 opening announcements for grading/syllabus queries if not already shown.
+            if syllabus_q and all_posts:
                 opening=[p for p in all_posts[-2:] if p.get('key') not in shown_keys]
                 if opening:
                     lines.append('📜 開學公告（評分／規則可能附在圖片或檔案內）：')
@@ -557,13 +561,9 @@ def cli_env(base=None):
     return env
 
 
-def attachment(config,workflow,name,title='',*,run=None,now=None):
-    """Download a course item's TronClass attachments (a homework's question sheet, lecture notes) and
-    return their local paths. "傳題目給我" took over five minutes of searching files and a failed hand-off
-    although the file name was already stored; the TronClass CLI fetches it in about three seconds."""
-    import subprocess
+def _pick_attachment_item(workflow,name,title='',*,now=None):
     found=course(workflow,name,now=now)
-    if not found['matched']:return dict(text=found['text'],files=[])
+    if not found['matched']:return None,found['text']
     candidates=[x for x in workflow.inbox_items() if x.get('course') in found['matched'] and files_of(x) and not x.get('closed')]
     wanted=re.sub(r'[\s#＃【】「」]','',title or '').lower()
     norm=lambda text:re.sub(r'[\s#＃【】「」]','',text or '').lower()
@@ -577,8 +577,17 @@ def attachment(config,workflow,name,title='',*,run=None,now=None):
         homework=sorted((x for x in candidates if x.get('kind')=='homework' and x.get('key') in open_keys),key=lambda x:x.get('due_at') or '9999')
         candidates=homework[:1] or sorted(candidates,key=lambda x:x.get('published_at') or '',reverse=True)[:1]
     if not candidates:
-        return dict(text='「'+(name or '')+(' '+title if title else '')+'」在 TronClass 紀錄裡沒有附件（未確認是否只在課堂發放）。',files=[])
-    item=candidates[0]
+        return None,'「'+(name or '')+(' '+title if title else '')+'」在 TronClass 紀錄裡沒有附件（未確認是否只在課堂發放）。'
+    return candidates[0],''
+
+
+def attachment(config,workflow,name,title='',*,run=None,now=None):
+    """Download a course item's TronClass attachments (a homework's question sheet, lecture notes) and
+    return their local paths. "傳題目給我" took over five minutes of searching files and a failed hand-off
+    although the file name was already stored; the TronClass CLI fetches it in about three seconds."""
+    import subprocess
+    item,err=_pick_attachment_item(workflow,name,title,now=now)
+    if item is None:return dict(text=err,files=[])
     folder=Path(config.get('state_dir') or workflow.root)/'attachments'/re.sub(r'[^0-9A-Za-z_-]','_',item.get('id') or item['key'])
     folder.mkdir(parents=True,exist_ok=True)
     cli=Path(config['tronclass_repo'])/'.venv/Scripts/fjumcp.exe'
@@ -706,33 +715,18 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,l
     q_low=q.lower()
     primary_terms,expanded_terms=attachment_index.expand_search_terms(q)
 
-    # Match the item first so cached attachments return instantly without downloading.
-    found=course(workflow,name,now=now)
-    if not found['matched']:
-        return dict(error='no_attachment',text=found['text'],files=[],matches=[])
-    candidates=[x for x in workflow.inbox_items() if x.get('course') in found['matched'] and files_of(x) and not x.get('closed')]
-    wanted=re.sub(r'[\s#＃【】「」]','',title or '').lower()
-    norm=lambda text:re.sub(r'[\s#＃【】「」]','',text or '').lower()
-    if wanted:
-        candidates=[x for x in candidates if wanted in norm((x.get('title') or '')+' '.join(f['name'] for f in files_of(x)))]
-        candidates.sort(key=lambda x:(norm(x.get('title'))!=wanted,len(norm(x.get('title')))))
-    else:
-        open_keys={x['key'] for x in workflow.agenda(now=now) if x.get('human_state')=='open'}
-        homework=sorted((x for x in candidates if x.get('kind')=='homework' and x.get('key') in open_keys),key=lambda x:x.get('due_at') or '9999')
-        candidates=homework[:1] or sorted(candidates,key=lambda x:x.get('published_at') or '',reverse=True)[:1]
-    if not candidates:
-        return dict(error='no_attachment',text='「'+(name or '')+(' '+title if title else '')+'」在 TronClass 紀錄裡沒有附件（未確認是否只在課堂發放）。',files=[],matches=[])
+    # Share the exact same item picker as attachment() so cache keys never mismatch.
+    item,err=_pick_attachment_item(workflow,name,title,now=now)
+    if item is None:
+        return dict(error='no_attachment',text=err,files=[],matches=[])
 
-    item=candidates[0]
     item_files=files_of(item)
-    file_meta_by_name={Path(f['name']).name:f for f in item_files}
-
-    cached_records={}
+    cached_by_id={}
     if hasattr(workflow,'get_attachment_index'):
         for f in item_files:
             rec=workflow.get_attachment_index(f['id'])
             if rec and rec.get('status')=='ok' and rec.get('content'):
-                cached_records[Path(f['name']).name]=rec
+                cached_by_id[str(f['id'])]=rec
 
     def _format_cached(fname,rec):
         txt=rec['content']
@@ -745,11 +739,11 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,l
             return f'🖼️ {fname}（本地索引快取）：\n{body}',[]
         return _search_pages(fname,_split_cached_pages(txt),q)
 
-    if len(cached_records)==len(item_files):
+    if len(cached_by_id)==len(item_files):
         out_sections=[];all_matches=[];paths=[]
         for f in item_files:
             fname=Path(f['name']).name
-            rec=cached_records[fname]
+            rec=cached_by_id[str(f['id'])]
             if rec.get('local_path'):paths.append(rec['local_path'])
             sec,m=_format_cached(fname,rec)
             out_sections.append(sec);all_matches.extend(m)
@@ -758,25 +752,33 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,l
     dl=attachment(config,workflow,name,title,run=run,now=now)
     if not dl.get('files'):
         return dict(error='no_attachment',text=dl.get('text') or '找不到可讀取的附件。',files=[],matches=[])
+    # Pair downloaded paths with item_files by order/filename safely.
+    used_ids=set()
+    def _match_meta(fname):
+        for f in item_files:
+            fid=str(f['id'])
+            if fid not in used_ids and Path(f['name']).name==fname:
+                used_ids.add(fid);return f
+        return None
     out_sections=[];all_matches=[]
     for fpath in dl['files']:
         fname=Path(fpath).name
-        fmeta=file_meta_by_name.get(fname)
-        if fname in cached_records:
-            sec,m=_format_cached(fname,cached_records[fname])
+        fmeta=_match_meta(fname)
+        fid=str(fmeta['id']) if fmeta else ''
+        if fid and fid in cached_by_id:
+            sec,m=_format_cached(fname,cached_by_id[fid])
             out_sections.append(sec);all_matches.extend(m)
             continue
         if Path(fpath).suffix.lower() in vision.IMAGE_EXT:
-            base_q='請完整抄出圖片中的重點文字、評分比例、日期與規則。'
-            question=(f'請重點查找「{q}」，並{base_q}') if q else base_q
+            # Always transcribe the FULL image so the cached entry answers all future queries too.
             reader=look_fn or (lambda p,ques:vision.look(p,ques,roots=[Path(p).parent],timeout=90))
-            looked=reader(fpath,question)
+            looked=reader(fpath,attachment_index.FULL_IMAGE_PROMPT)
             if looked and not looked.get('error') and looked.get('text'):
                 txt=str(looked['text']).strip()
                 if fmeta and hasattr(workflow,'set_attachment_index'):
                     workflow.set_attachment_index(fmeta['id'],item_key=item['key'],course=item.get('course') or '',
                         filename=fname,kind='image',status='ok',content=txt[:80000],local_path=fpath,indexed_at=now)
-                shown_txt=txt[:2500]+('\n…（內容較長已截斷）' if len(txt)>2500 else '')
+                shown_txt=attachment_index.search_snippet(txt,primary_terms+expanded_terms,max_chars=1200) if q_low else (txt[:2500]+('\n…（內容較長已截斷）' if len(txt)>2500 else ''))
                 out_sections.append(f'🖼️ {fname}（看圖辨識）：\n{shown_txt}')
                 if not q_low or any(t in txt.lower() for t in (primary_terms+expanded_terms)):
                     all_matches.append(dict(file=fname,page='圖片',partial=False,excerpt=shown_txt))

@@ -104,8 +104,7 @@ class CourseSearchAndImageAttachmentTests(unittest.TestCase):
             run=fake_download, now='2026-12-07T23:00:00+08:00', look_fn=fake_look_hit,
         )
         self.assertEqual(len(res['files']), 1)
-        self.assertIn('期中', seen['question'])
-        self.assertIn('請完整抄出圖片中的重點文字', seen['question'])
+        self.assertIn('請完整抄出這張課程圖片中所有看得到的文字', seen['question'])
         self.assertEqual(len(res['matches']), 1)
 
         # Query not present in OCR text -> not counted as match

@@ -127,6 +127,89 @@ class AttachmentIndexTests(unittest.TestCase):
         self.assertIn('不可只看最新 3 篇沒寫就說未確認', plugin.COURSE_RULE)
         self.assertIn('本地已索引的附件內容', plugin.COURSE_RULE)
 
+    def test_percent_in_unrelated_attachment_does_not_false_hit_or_hide_opening_post(self):
+        root = fixture_root()
+        wf = AcademicWorkflow(root)
+        wf.ingest('tronclass', 'announcement', [
+            dict(id='a1', kind='announcement', course='世界政治導論', title='09/15 開學須知', description='規則詳見附圖',
+                 published_at='2026-09-15T10:00:00+08:00', closed=False,
+                 source_requirements=dict(attachments=[dict(id=8001, name='scanned_syllabus.pdf', size=10)])),
+            dict(id='a2', kind='announcement', course='世界政治導論', title='11/01 經濟數據講義', description='講義',
+                 published_at='2026-11-01T10:00:00+08:00', closed=False,
+                 source_requirements=dict(attachments=[dict(id=8002, name='gdp.txt', size=10)])),
+        ], complete=True)
+        # Unrelated attachment contains "%" and opening PDF is scanned (empty text layer)
+        wf.set_attachment_index('8002', item_key='tronclass|a2', course='世界政治導論',
+                                filename='gdp.txt', kind='text', status='ok', content='今年通膨率 2.5%，成長率 3%')
+        wf.set_attachment_index('8001', item_key='tronclass|a1', course='世界政治導論',
+                                filename='scanned_syllabus.pdf', kind='pdf', status='empty', content='')
+        res = brief.course(wf, '世政', now='2026-12-07T23:00:00+08:00', query='成績比例')
+        self.assertNotIn('附件全文命中', res['text'])
+        self.assertIn('開學須知', res['text'])
+        self.assertIn('掃描型檔案無法直接抽字', res['text'])
+
+    def test_read_attachment_caches_full_image_so_other_queries_hit_cache(self):
+        root = fixture_root()
+        wf = AcademicWorkflow(root)
+        wf.ingest('tronclass', 'announcement', [
+            dict(id='a1', kind='announcement', course='世界政治導論', title='09/15 上課須知',
+                 published_at='2026-09-15T10:00:00+08:00', closed=False,
+                 source_requirements=dict(attachments=[dict(id=8101, name='board.jpg', size=10)])),
+        ], complete=True)
+        cfg = {'tronclass_repo': str(root), 'state_dir': str(root)}
+        def fake_dl(argv):
+            p = Path(argv[5]) / 'board.jpg'
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b'\xff\xd8\xff\xe0123456')
+            return types.SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+        vision_calls = []
+        def fake_look(path, prompt):
+            vision_calls.append(prompt)
+            return dict(text='平時 30%、期末 40%。參考書：世界政治第五版（定價 575 元）。')
+
+        r1 = brief.read_attachment(cfg, wf, '世政', '上課須知', query='成績比例', run=fake_dl, look_fn=fake_look, now='2026-12-07T23:00:00+08:00')
+        self.assertIn('平時 30%', r1['text'])
+        # Second query asks about a completely different topic (book price) -> served from cache, 0 extra vision calls!
+        r2 = brief.read_attachment(cfg, wf, '世政', '上課須知', query='參考書',
+                                   run=lambda _: self.fail('should use cache'),
+                                   look_fn=lambda *_: self.fail('should use cache'),
+                                   now='2026-12-07T23:00:00+08:00')
+        self.assertTrue(r2.get('cached'))
+        self.assertIn('世界政治第五版', r2['text'])
+        self.assertEqual(len(vision_calls), 1)
+
+    def test_index_respects_wall_clock_budget_and_records_exception_backoff(self):
+        root = fixture_root()
+        wf = AcademicWorkflow(root)
+        wf.ingest('tronclass', 'announcement', [
+            dict(id='a1', kind='announcement', course='世界政治導論', title='公告1',
+                 published_at='2026-09-15T10:00:00+08:00', closed=False,
+                 source_requirements=dict(attachments=[
+                     dict(id=8201, name='img1.jpg', size=10),
+                     dict(id=8202, name='img2.jpg', size=10),
+                 ])),
+        ], complete=True)
+        cfg = {'tronclass_repo': str(root), 'state_dir': str(root)}
+        def fake_dl(argv):
+            folder = Path(argv[5]); folder.mkdir(parents=True, exist_ok=True)
+            name = 'img1.jpg' if argv[3] == '8201' else 'img2.jpg'
+            (folder / name).write_bytes(b'\xff\xd8\xff\xe0123456')
+            return types.SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+        # Simulate wall clock advancing 70s after the first item -> stops before second item
+        ticks = iter([0.0, 0.0, 70.0])
+        def exploding_look(path, prompt):
+            raise RuntimeError('vision crashed')
+        res = attachment_index.index_pending_attachments(
+            cfg, wf, now='2026-12-07T10:00:00+08:00', max_seconds=60,
+            download_run=fake_dl, look_fn=exploding_look, clock_fn=lambda: next(ticks),
+        )
+        self.assertTrue(res['budget_reached'])
+        self.assertEqual(res['failed'], 1)
+        self.assertEqual(res['remaining'], 1)
+        rec = wf.get_attachment_index('8201')
+        self.assertEqual(rec['status'], 'failed')
+        self.assertIsNotNone(rec['retry_at'])
+
 
 if __name__ == '__main__':
     unittest.main()

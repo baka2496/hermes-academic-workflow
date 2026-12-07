@@ -8,6 +8,7 @@ from pathlib import Path
 import logging
 import re
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -16,12 +17,13 @@ from workflow import iso
 TEXT_EXT = {'.txt', '.md', '.csv', '.json', '.py', '.c', '.cpp', '.h', '.java', '.sql'}
 IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.heic'}
 DOC_EXT = {'.pdf', '.docx', '.pptx'} | TEXT_EXT
+FULL_IMAGE_PROMPT = '請完整抄出這張課程圖片中所有看得到的文字、評分比例、期中期末規則、書名、日期與注意事項。'
 
-# Domain synonym clusters so "成績比例" matches "評分方式 / 平時 30% / 占 40%", etc.
+# Domain synonym clusters (2+ char terms only — no single-char tokens like "%" or "館" that cause false hits).
 SYNONYM_GROUPS = [
-    ('成績', '評分', '比例', '配分', '百分比', '分數', '計分', '占', '%', '％'),
+    ('成績', '評分', '比例', '配分', '百分比', '分數', '計分'),
     ('考試', '筆試', '期中', '期末', '測驗', 'open book', '開書'),
-    ('教室', '地點', '在哪', '上課地點', '大樓', '球場', '館'),
+    ('教室', '地點', '在哪', '上課地點', '大樓', '球場', '體育館'),
     ('教科書', '參考書', '課本', '用書', '買書', '團購'),
     ('報告', '作業', '字數', '封面', '裝訂', '遲交', '扣分'),
     ('點名', '出缺勤', '請假', '遲到', '序號', '座位'),
@@ -221,9 +223,8 @@ def index_single_attachment(config, workflow, item, file_meta, *, download_run=N
 
     if kind == 'image':
         import vision
-        prompt = '請完整抄出這張課程圖片中所有看得到的文字、評分比例、期中期末規則、書名、日期與注意事項。'
         reader = look_fn or (lambda p, q: vision.look(p, q, roots=[Path(p).parent], timeout=90))
-        looked = reader(str(path), prompt)
+        looked = reader(str(path), FULL_IMAGE_PROMPT)
         if looked and not looked.get('error') and str(looked.get('text') or '').strip():
             txt = str(looked['text']).strip()[:80000]
             workflow.set_attachment_index(
@@ -248,17 +249,19 @@ def index_single_attachment(config, workflow, item, file_meta, *, download_run=N
     return workflow.get_attachment_index(fid)
 
 
-def index_pending_attachments(config, workflow, *, now=None, max_text=10, max_images=3, download_run=None, look_fn=None):
-    """Background indexer called during scheduler ticks. Bounded per tick to stay fast and cheap."""
+def index_pending_attachments(config, workflow, *, now=None, max_text=10, max_images=3, max_seconds=60, download_run=None, look_fn=None, clock_fn=None):
+    """Background indexer called during scheduler ticks. Bounded by count AND wall-clock budget."""
     if config.get('index_attachments', True) is False:
-        return dict(state='disabled', indexed_text=0, indexed_images=0, failed=0, remaining=0)
+        return dict(state='disabled', indexed_text=0, indexed_images=0, unsupported=0, failed=0, remaining=0, budget_reached=False)
     repo_raw = str(config.get('tronclass_repo') or '').strip()
     if download_run is None and (not repo_raw or 'path/to' in repo_raw):
-        return dict(state='not_configured', indexed_text=0, indexed_images=0, failed=0, remaining=0)
+        return dict(state='not_configured', indexed_text=0, indexed_images=0, unsupported=0, failed=0, remaining=0, budget_reached=False)
 
     from brief import files_of
     clock = datetime.fromisoformat(iso(now))
     existing = workflow.attachment_index_map()
+    timer = clock_fn or time.monotonic
+    started = timer()
 
     # Prioritize announcements (syllabus/rules), then homeworks, forums, materials.
     kind_rank = {'announcement': 0, 'homework': 1, 'forum': 2, 'material': 3}
@@ -282,31 +285,49 @@ def index_pending_attachments(config, workflow, *, now=None, max_text=10, max_im
                 except ValueError:
                     pass
             fkind = classify_ext(f.get('name'))
-            # Opening-week announcements (oldest) and newest announcements are both valuable; sort by kind_rank then published_at asc so opening syllabus is indexed first!
             candidates.append((kind_rank.get(item.get('kind'), 9), str(item.get('published_at') or ''), fkind, item, f))
 
     candidates.sort(key=lambda x: (x[0], x[1]))
-    done_text = done_img = failed = 0
+    done_text = done_img = done_unsupported = failed = processed = 0
+    budget_reached = False
     for _, _, fkind, item, f in candidates:
+        if max_seconds is not None and (timer() - started) >= max_seconds:
+            budget_reached = True
+            break
         if fkind == 'image':
             if done_img >= max_images:
                 continue
         elif fkind != 'unsupported':
             if done_text >= max_text:
                 continue
+        processed += 1
         try:
             rec = index_single_attachment(
                 config, workflow, item, f, download_run=download_run, look_fn=look_fn, now=clock,
             )
-            if fkind == 'image':
-                done_img += 1
-            elif fkind != 'unsupported':
-                done_text += 1
             if rec and rec['status'] == 'failed':
                 failed += 1
+            elif fkind == 'image':
+                done_img += 1
+            elif fkind == 'unsupported':
+                done_unsupported += 1
+            else:
+                done_text += 1
         except Exception as exc:
             logging.getLogger(__name__).warning('attachment index error (%s): %s', f.get('name'), exc)
             failed += 1
+            try:
+                workflow.set_attachment_index(
+                    str(f['id']), item_key=str(item.get('key') or ''), course=str(item.get('course') or ''),
+                    filename=str(f.get('name') or ''), kind=fkind, status='failed', content='',
+                    error=f'{type(exc).__name__}: {str(exc)[:160]}', indexed_at=clock,
+                    retry_at=(clock + timedelta(minutes=60)).isoformat(),
+                )
+            except Exception:
+                pass
 
-    remaining = max(0, len(candidates) - (done_text + done_img))
-    return dict(state='ok', indexed_text=done_text, indexed_images=done_img, failed=failed, remaining=remaining)
+    remaining = max(0, len(candidates) - processed)
+    return dict(
+        state='ok', indexed_text=done_text, indexed_images=done_img,
+        unsupported=done_unsupported, failed=failed, remaining=remaining, budget_reached=budget_reached,
+    )

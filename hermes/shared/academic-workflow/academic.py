@@ -85,6 +85,7 @@ def tick(config,workflow,*,collect=False):
                 config,workflow,
                 max_text=int(config.get('index_max_text_per_tick',10)),
                 max_images=int(config.get('index_max_images_per_tick',3)),
+                max_seconds=int(config.get('index_max_seconds_per_tick',60)),
             )
         except Exception as exc:
             indexed={'state':'error','error':type(exc).__name__}
