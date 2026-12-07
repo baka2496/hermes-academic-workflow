@@ -55,7 +55,8 @@ PHONE_FORMAT=('\n手機排版：不要用表格、│ 分欄或三個反引號�
               '整行 18 字內避免折行，最多五項；action=brief 的清單例外，照貼全文不刪項。')
 # "最近有什麼事" was answered by picking five items from action=status, which dropped the travel
 # section and the undated/later counts; brief.build is the one complete list for those questions.
-BRIEF_RULE=('問近況（最近／目前有什麼事、重要的事、待辦）時用 action=brief：第一行一句結論，接著逐行貼上它的 text，'
+BRIEF_RULE=('問近況（最近／目前有什麼事、重要的事、待辦）時用 action=brief：若回傳有 files，第一行一句簡短結論點出最近待辦與總數，'
+            '接著單獨一行寫 MEDIA:路徑 傳送深色待辦卡片（不用把 text 整段重複貼上）；若沒有 files，則一句結論後逐行貼上它的 text，'
             '不可刪項、不可改日期或狀態、不補清單外事項；有「⚠️紀錄矛盾」要照實請本人確認。問單一事項細節才用 action=status。')
 
 
@@ -130,7 +131,11 @@ def register(ctx):
             if action=='status':result=status(config,workflow)
             elif action=='brief':
                 import brief
-                result={'text':brief.build(config,workflow)['text']}
+                built=brief.build(config,workflow,render_image=True)
+                result={'text':built['text']}
+                if built.get('files'):
+                    result['files']=built['files']
+                    result['reply']=built.get('reply','')
             elif action=='course':
                 import brief
                 result=brief.course(workflow,args.get('key',''))
@@ -243,7 +248,7 @@ def register(ctx):
     def post_llm_call(session_id='',turn_id='',**kwargs):
         with lock:human_turns.pop((session_id,turn_id),None)
     ctx.register_tool(name='academic_workflow',toolset='skills',schema={
-        'name':'academic_workflow','description':'brief=近況完整清單（僅學業，手機排版，照貼不刪）；course=某門課（key=課名）的最新公告、討論區、待辦、尚未開放作業與課程教材，含附件檔名；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX 或文字檔內文（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
+        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、討論區、待辦、尚未開放作業與課程教材，含附件檔名；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX 或文字檔內文（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
             'action':{'type':'string','enum':['brief','course','calendar','attachment','read_attachment','screenshot','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
             'key':{'type':'string','description':'course/attachment/read_attachment/screenshot/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},

@@ -86,9 +86,13 @@ def academic(workflow,clock,days):
         if due-clock>timedelta(days=days):later+=1;continue
         course=short_course(item.get('course'))
         title=short_title(item.get('title',''),item.get('course') or '')
+        tentative=item.get('confidence')=='needs_check' or bool(item.get('deadline_conflicts'))
+        shown_due=due-timedelta(minutes=1) if due.strftime('%H:%M')=='00:00' else due
+        hours=(shown_due-clock).total_seconds()/3600
+        cd='' if tentative else ('已過期' if hours<0 else ('還有 '+str(max(1,int(hours)))+' 小時') if hours<24 else ('還有 '+str(int(hours//24))+' 天'))
         # Same rule as the overview table: a date read out of an announcement still needs checking.
-        shown.append(dict(due=due,name=(course+' ' if course else '')+title,when=when(due,clock),
-            tentative=item.get('confidence')=='needs_check' or bool(item.get('deadline_conflicts'))))
+        shown.append(dict(due=due,course=course,title=title,name=(course+' ' if course else '')+title,
+            when=when(due,clock),countdown=cd,urgent=bool(not tentative and 0<hours<=24),tentative=tentative))
     return sorted(shown,key=lambda x:x['due']),later,undated
 
 
@@ -124,7 +128,40 @@ def trips(path,clock):
     return result
 
 
-def build(config,workflow,*,now=None,days=14):
+def brief_card_spec(items,later,undated,clock,*,days=14):
+    urgent=[x for x in items if x.get('urgent')]
+    upcoming=[x for x in items if not x.get('urgent')]
+    def _row(x,sec_kind):
+        due=x.get('due')
+        hours=((due-timedelta(minutes=1) if due and due.strftime('%H:%M')=='00:00' else due)-clock).total_seconds()/3600 if due else 999
+        kind='urgent' if sec_kind=='urgent' else ('upcoming' if hours<=14*24 else 'later')
+        return dict(course=x.get('course',''),title=x.get('title') or x.get('name',''),
+            due_text=x.get('when',''),countdown=x.get('countdown',''),tentative=bool(x.get('tentative')),kind=kind)
+    sections=[]
+    if urgent:
+        sections.append(dict(kind='urgent',label='24 小時內截止',items=[_row(x,'urgent') for x in urgent]))
+    if upcoming:
+        sections.append(dict(kind='upcoming',label=str(days)+' 天內待辦',items=[_row(x,'upcoming') for x in upcoming]))
+    notes=[]
+    extra=[]
+    if later:extra.append(str(later)+' 項較晚')
+    if undated:extra.append(str(undated)+' 項日期待確認')
+    if extra:notes.append('＋另有 '+'、'.join(extra))
+    if any(x.get('tentative') for x in items):notes.append('＊標記「待核對」的日期由公告推導，請以原公告為準')
+    subtitle='共 '+str(len(items))+' 項待辦' if items else '目前 '+str(days)+' 天內沒有截止項目'
+    return dict(
+        title='📚 學業待辦（'+str(days)+' 天內）',
+        subtitle=subtitle,
+        date_label=clock.strftime('%m/%d')+' 週'+WEEKDAY[clock.weekday()]+' '+clock.strftime('%H:%M'),
+        tone='urgent' if urgent else 'default',
+        sections=sections,
+        empty_text=str(days)+' 天內沒有有日期的待辦',
+        notes=notes,
+        footer_hint='想看單門課公告或作業，直接問「<課名>有什麼事」',
+    )
+
+
+def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
     clock=datetime.fromisoformat(now) if now else datetime.now().astimezone()
     items,later,undated=academic(workflow,clock,days)
     lines=['📚 學業（'+str(days)+' 天內）']
@@ -150,8 +187,26 @@ def build(config,workflow,*,now=None,days=14):
                 lines.append('• '+x['name'])
                 lines.append('  '+x['when']+'｜'+x['status']+('｜⚠️紀錄矛盾：'+'、'.join(x['problems']) if x['problems'] else ''))
             if not found:lines.append('• 沒有進行中的旅遊')
-    return dict(text='\n'.join(lines),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
+    files=[]
+    reply=''
+    if render_image and config.get('brief_image',True) is not False and (items or later or undated):
+        try:
+            import card_render
+            folder=Path(config.get('state_dir') or workflow.root)/'cards'
+            target=folder/('brief_'+clock.strftime('%Y%m%d%H%M%S')+'.png')
+            spec=brief_card_spec(items,later,undated,clock,days=days)
+            saved=card_render.render_card_png(config,spec,target,run=run)
+            if saved:
+                files=[str(saved)]
+                reply='回覆時先用一句簡短結論點出最近待辦，再單獨一行寫 MEDIA:檔案路徑 傳送深色待辦卡片；若沒有圖片再照貼 text 全文。'
+        except Exception:
+            pass
+    out=dict(text='\n'.join(lines),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
         academic_later=later,academic_undated=undated,trips=found,trips_enabled=include_trips,generated_at=clock.isoformat(timespec='minutes'))
+    if files:
+        out['files']=files
+        out['reply']=reply
+    return out
 
 
 def bare(name):

@@ -421,7 +421,16 @@ class AcademicWorkflow:
                             path=Path(file['path'])
                             if hashlib.sha256(path.read_bytes()).hexdigest()!=file['sha256']:raise ValueError('artifact_changed_after_verification')
                             receipt=transport.send_artifact(path,payload.get('title','學業準備'))
-                        else:receipt=transport.send_text(content)
+                        else:
+                            photo=payload.get('photo') if isinstance(payload.get('photo'),dict) else None
+                            sent_photo=False
+                            if photo and hasattr(transport,'send_photo'):
+                                ppath=Path(photo['path'])
+                                if ppath.is_file() and hashlib.sha256(ppath.read_bytes()).hexdigest()==photo.get('sha256'):
+                                    receipt=transport.send_photo(ppath,payload.get('caption') or content[:1000])
+                                    sent_photo=True
+                            if not sent_photo:
+                                receipt=transport.send_text(content)
                         if not receipt.get('message_id'):raise TimeoutError('No confirmed provider receipt')
                         state='sent';receipt=dict(message_id=str(receipt['message_id']),attempts=attempts)
                     except DeliveryRetry as exc:

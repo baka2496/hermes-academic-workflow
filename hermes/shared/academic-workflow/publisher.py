@@ -73,6 +73,19 @@ class TelegramTransport:
         if not result.get('document'):raise TimeoutError('Provider did not confirm document receipt')
         return {'message_id':str(result['message_id'])}
 
+    def send_photo(self,path,caption=''):
+        _,chat=self.credentials();boundary='Academic'+uuid4().hex
+        chunks=[]
+        fields=[('chat_id',chat)]+([('caption',caption[:1000])] if caption else [])
+        for key,value in fields:
+            chunks.append(('--'+boundary+'\r\nContent-Disposition: form-data; name="'+key+'"\r\n\r\n'+value+'\r\n').encode('utf-8'))
+        name=Path(path).name.replace('"','').replace('\r','').replace('\n','')
+        chunks.append(('--'+boundary+'\r\nContent-Disposition: form-data; name="photo"; filename="'+name+'"\r\nContent-Type: image/png\r\n\r\n').encode('utf-8'))
+        chunks.append(Path(path).read_bytes());chunks.append(('\r\n--'+boundary+'--\r\n').encode('ascii'))
+        result=self.request('sendPhoto',b''.join(chunks),'multipart/form-data; boundary='+boundary)
+        if not result.get('photo'):raise TimeoutError('Provider did not confirm photo receipt')
+        return {'message_id':str(result['message_id'])}
+
 
 def countdown(due,clock):
     hours=(due-clock).total_seconds()/3600
@@ -130,12 +143,19 @@ def missing_sources(workflow):
     return gaps
 
 
-def digest_message(active,clock,*,header,shown,urgent_keys=()):
-    """Phone message: what is due soon, each item as 「課程｜標題」 plus its time on the next line."""
+def digest_sections(active,clock,*,shown,urgent_keys=()):
     soon=[x for x in active if x.get('due_at') and x.get('confidence')!='needs_check'
         and 0<(datetime.fromisoformat(x['due_at'])-clock).total_seconds()<=86400 or x['key'] in urgent_keys]
     late=[x for x in active if x.get('due_at') and datetime.fromisoformat(x['due_at'])<=clock and x not in soon]
     rest=[x for x in active if x not in soon and x not in late]
+    upcoming=[x for x in rest if x.get('due_at')][:max(0,shown-len(soon))]
+    left=len(rest)-len(upcoming)
+    return late,soon,upcoming,left
+
+
+def digest_message(active,clock,*,header,shown,urgent_keys=()):
+    """Phone message: what is due soon, each item as 「課程｜標題」 plus its time on the next line."""
+    late,soon,upcoming,left=digest_sections(active,clock,shown=shown,urgent_keys=urgent_keys)
     lines=[header]
     if late:
         lines.append('⛔ 已過期、還沒完成')
@@ -143,14 +163,85 @@ def digest_message(active,clock,*,header,shown,urgent_keys=()):
     if soon:
         lines.append('⏰ 24 小時內')
         for item in soon:lines+=['• '+item_label(item),'  '+due_line(item,clock)]
-    upcoming=[x for x in rest if x.get('due_at')][:max(0,shown-len(soon))]
     if upcoming:
         lines.append('📅 接下來')
         for item in upcoming:lines+=['• '+item_label(item),'  '+due_line(item,clock)]
     if not soon and not upcoming:lines.append('• 目前沒有有日期的待辦')
-    left=len(rest)-len(upcoming)
     if left:lines.append('＋另有 '+str(left)+' 項（較晚或沒日期）')
     return lines
+
+
+def _card_due_parts(item,clock,*,is_late=False):
+    import brief
+    course=brief.short_course(item.get('course')) if item.get('course') else KIND.get(item.get('kind'),'')
+    title=brief.short_title(item.get('title',''),item.get('course') or '')
+    due=datetime.fromisoformat(item['due_at'])
+    tentative=item.get('confidence')=='needs_check'
+    if is_late:
+        return dict(course=course,title=title,due_text=due.strftime('%m/%d')+'（'+WEEKDAY[due.weekday()]+'）'+due.strftime('%H:%M')+' 截止',
+            countdown='已過期',tentative=tentative,kind='overdue')
+    clock_text='24:00' if due.strftime('%H:%M')=='00:00' else due.strftime('%H:%M')
+    shown_due=due-timedelta(minutes=1) if clock_text=='24:00' else due
+    day='今天' if shown_due.date()==clock.date() else '明天' if shown_due.date()==(clock+timedelta(days=1)).date() else shown_due.strftime('%m/%d')+'（'+WEEKDAY[shown_due.weekday()]+'）'
+    due_text=day+('' if day.endswith('）') else ' ')+clock_text
+    cd='' if tentative else '還有 '+countdown(shown_due,clock).replace('小時',' 小時').replace('天',' 天')
+    hours=(shown_due-clock).total_seconds()/3600
+    kind='urgent' if (not tentative and 0<hours<=24) else 'upcoming' if hours<=14*24 else 'later'
+    return dict(course=course,title=title,due_text=due_text,countdown=cd,tentative=tentative,kind=kind)
+
+
+def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=(),parked=0):
+    late,soon,upcoming,left=digest_sections(active,clock,shown=shown,urgent_keys=urgent_keys)
+    sections=[]
+    if late:
+        sections.append(dict(kind='overdue',label='已過期・還沒完成',items=[_card_due_parts(x,clock,is_late=True) for x in late]))
+    if soon:
+        sections.append(dict(kind='urgent',label='24 小時內截止',items=[_card_due_parts(x,clock) for x in soon]))
+    if upcoming:
+        sections.append(dict(kind='upcoming',label='接下來',items=[_card_due_parts(x,clock) for x in upcoming]))
+    notes=[]
+    if left:notes.append('＋另有 '+str(left)+' 項（較晚或沒日期）')
+    if any(x.get('confidence')=='needs_check' for x in late+soon+upcoming):
+        notes.append('＊標記「待核對」的日期由公告推導，請以原公告為準')
+    if packages:notes.append('📎 附 '+str(packages)+' 份準備材料')
+    if gaps:notes.append('ℹ️ '+'、'.join(gaps)+' 沒讀完整，可能漏列')
+    if parked:notes.append('ℹ️ '+str(parked)+' 項準備材料卡住')
+    tone='urgent' if urgent_keys or soon else 'overdue' if late else 'materials' if '新材料' in header else 'default'
+    total=len(late)+len(soon)+len(upcoming)
+    subtitle='共列出 '+str(total)+' 項近期待辦' if total else '目前沒有近期截止項目'
+    return dict(
+        title=header,
+        subtitle=subtitle,
+        date_label=clock.strftime('%m/%d')+' 週'+WEEKDAY[clock.weekday()]+' '+clock.strftime('%H:%M'),
+        tone=tone,
+        sections=sections,
+        empty_text='目前沒有有日期的待辦',
+        notes=notes,
+        footer_hint='要看全部，傳「最近有什麼事」給我',
+    )
+
+
+def digest_caption(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=(),parked=0):
+    late,soon,upcoming,left=digest_sections(active,clock,shown=shown,urgent_keys=urgent_keys)
+    parts=[header]
+    if soon:
+        parts.append('最近：'+item_label(soon[0])+'（'+due_line(soon[0],clock)+'）')
+    elif late:
+        due=datetime.fromisoformat(late[0]['due_at'])
+        parts.append('已過期：'+item_label(late[0])+'（'+due.strftime('%m/%d %H:%M')+' 截止）')
+    elif upcoming:
+        parts.append('最近：'+item_label(upcoming[0])+'（'+due_line(upcoming[0],clock)+'）')
+    else:
+        parts.append('目前沒有有日期的待辦')
+    lines=['｜'.join(parts)]
+    extra=[]
+    if left:extra.append('另有 '+str(left)+' 項較晚或沒日期')
+    if packages:extra.append('附 '+str(packages)+' 份準備材料')
+    if gaps:extra.append('、'.join(gaps)+' 沒讀完整')
+    if parked:extra.append(str(parked)+' 項材料卡住')
+    if extra:lines.append('；'.join(extra))
+    lines.append('要看全部，傳「最近有什麼事」給我')
+    return '\n'.join(lines)
 
 
 def active_window(config,clock):
@@ -238,6 +329,18 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
     if earlier:key+=':retry'+str(earlier)
     payload=dict(type='digest',title='學業總覽與學習準備',message='\n'.join(lines),artifacts=artifacts,
         fingerprint=fingerprint,package_keys=[x['key'] for x in packages],source_versions={k:v['revision'] for k,v in current.items()},slot=slot,alert_keys=risk)
+    if config.get('digest_image',True) is not False:
+        try:
+            import card_render
+            spec=digest_card_spec(active,clock,header=header,shown=shown,urgent_keys=urgent_keys,
+                packages=len(packages),gaps=gaps,parked=len(parked))
+            card_path=card_render.render_card_png(config,spec,folder/'今日學業.png')
+            if card_path:
+                payload['photo']=dict(path=str(card_path),sha256=hashlib.sha256(card_path.read_bytes()).hexdigest())
+                payload['caption']=digest_caption(active,clock,header=header,shown=shown,urgent_keys=urgent_keys,
+                    packages=len(packages),gaps=gaps,parked=len(parked))
+        except Exception:
+            pass
     with workflow.connection() as db:
         db.execute('BEGIN IMMEDIATE')
         # Unique slot metadata and durable outbox are committed together.
