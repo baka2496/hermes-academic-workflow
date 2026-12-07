@@ -427,8 +427,11 @@ class AcademicWorkflow:
                             if photo and hasattr(transport,'send_photo'):
                                 ppath=Path(photo['path'])
                                 if ppath.is_file() and hashlib.sha256(ppath.read_bytes()).hexdigest()==photo.get('sha256'):
-                                    receipt=transport.send_photo(ppath,payload.get('caption') or content[:1000])
-                                    sent_photo=True
+                                    try:
+                                        receipt=transport.send_photo(ppath,payload.get('caption') or content[:1000])
+                                        sent_photo=True
+                                    except ValueError:
+                                        sent_photo=False
                             if not sent_photo:
                                 receipt=transport.send_text(content)
                         if not receipt.get('message_id'):raise TimeoutError('No confirmed provider receipt')

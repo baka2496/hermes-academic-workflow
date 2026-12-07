@@ -71,7 +71,9 @@ def build_card_html(spec):
             border_color = '#fbbf24' if tentative else SECTION_META.get(item_kind, SECTION_META['upcoming'])[0]
 
             pills = []
-            if tentative:
+            if item.get('conflict'):
+                pills.append('<span class="pill pill-danger">日期矛盾</span>')
+            elif tentative:
                 pills.append('<span class="pill pill-warn">待核對</span>')
             if countdown:
                 pills.append(f'<span class="pill" style="{_badge_style(item_kind)}">{escape(countdown)}</span>')
@@ -114,14 +116,14 @@ def build_card_html(spec):
   * {{ box-sizing: border-box; }}
   body {{
     margin: 0;
-    padding: 14px;
+    padding: 12px;
     background: #0b111b;
     font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", "Segoe UI", sans-serif;
     color: #f1f5f9;
     -webkit-font-smoothing: antialiased;
   }}
   #card {{
-    width: 440px;
+    width: 390px;
     background: #151e2c;
     border: 1px solid #263347;
     border-radius: 16px;
@@ -235,11 +237,11 @@ def build_card_html(spec):
     flex-shrink: 0;
   }}
   .pill {{
-    font-size: 11.5px;
+    font-size: 12.5px;
     font-weight: 700;
     border: 1px solid transparent;
     border-radius: 999px;
-    padding: 1.5px 8px;
+    padding: 2px 8px;
     white-space: nowrap;
   }}
   .pill-warn {{
@@ -247,8 +249,13 @@ def build_card_html(spec):
     background: rgba(251, 191, 36, 0.14);
     border-color: rgba(251, 191, 36, 0.35);
   }}
+  .pill-danger {{
+    color: #f87171;
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(248, 113, 113, 0.40);
+  }}
   .item-title {{
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 700;
     line-height: 1.4;
     color: #f8fafc;
@@ -256,7 +263,7 @@ def build_card_html(spec):
   }}
   .due {{
     margin-top: 4px;
-    font-size: 12.5px;
+    font-size: 13.5px;
     color: #94a3b8;
   }}
   .empty {{
@@ -274,20 +281,20 @@ def build_card_html(spec):
     border-top: 1px dashed #2a3950;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
   }}
   .note {{
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.45;
     color: #94a3b8;
   }}
   .footer {{
     margin-top: 12px;
-    padding: 8px 11px;
+    padding: 9px 11px;
     background: #111926;
     border: 1px solid #222f42;
     border-radius: 8px;
-    font-size: 12px;
+    font-size: 13px;
     color: #94a3b8;
     text-align: center;
   }}
@@ -343,7 +350,7 @@ async def _render_html_to_png(doc_html, out_path):
     return out
 
 
-def render_card_png(config, spec, out_path, *, run=None):
+def render_card_png(config, spec, out_path, *, run=None, timeout=20):
     """Render spec to PNG via the Playwright venv in tronclass_repo. Returns Path or None on failure."""
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -359,7 +366,7 @@ def render_card_png(config, spec, out_path, *, run=None):
         from brief import cli_env
         cmd = [str(python), '-X', 'utf8', str(script), str(out)]
         runner = lambda argv, data: subprocess.run(
-            argv, input=data, capture_output=True, timeout=60, cwd=str(Path(repo_raw)),
+            argv, input=data, capture_output=True, timeout=timeout, cwd=str(Path(repo_raw)),
             env=cli_env(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
     else:

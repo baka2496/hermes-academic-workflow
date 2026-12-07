@@ -122,15 +122,25 @@ def item_label(item):
     return (head+'｜' if head else '')+title
 
 
-def due_line(item,clock):
-    due=datetime.fromisoformat(item['due_at'])
-    # TronClass writes "end of 12/01" as 12/02 00:00, which reads like a day later; show 12/01 24:00.
+def _to_clock_tz(raw,clock):
+    dt=datetime.fromisoformat(str(raw).replace('Z','+00:00'))
+    if clock.tzinfo is not None:
+        dt=dt.replace(tzinfo=clock.tzinfo) if dt.tzinfo is None else dt.astimezone(clock.tzinfo)
+    return dt
+
+
+def _format_due_display(due,clock):
     clock_text='24:00' if due.strftime('%H:%M')=='00:00' else due.strftime('%H:%M')
-    if clock_text=='24:00':due-=timedelta(minutes=1)
-    day='今天' if due.date()==clock.date() else '明天' if due.date()==(clock+timedelta(days=1)).date() else due.strftime('%m/%d')+'（'+WEEKDAY[due.weekday()]+'）'
-    day+=('' if day.endswith('）') else ' ')+clock_text
+    shown_due=due-timedelta(minutes=1) if clock_text=='24:00' else due
+    day='今天' if shown_due.date()==clock.date() else '明天' if shown_due.date()==(clock+timedelta(days=1)).date() else shown_due.strftime('%m/%d')+'（'+WEEKDAY[shown_due.weekday()]+'）'
+    return shown_due,day+('' if day.endswith('）') else ' ')+clock_text
+
+
+def due_line(item,clock):
+    due=_to_clock_tz(item['due_at'],clock)
+    shown_due,day=_format_due_display(due,clock)
     if item.get('confidence')=='needs_check':return day+'（日期待核對）'
-    return day+'（還有 '+countdown(due,clock).replace('小時',' 小時').replace('天',' 天')+'）'
+    return day+'（還有 '+countdown(shown_due,clock).replace('小時',' 小時').replace('天',' 天')+'）'
 
 
 def missing_sources(workflow):
@@ -175,19 +185,19 @@ def _card_due_parts(item,clock,*,is_late=False):
     import brief
     course=brief.short_course(item.get('course')) if item.get('course') else KIND.get(item.get('kind'),'')
     title=brief.short_title(item.get('title',''),item.get('course') or '')
-    due=datetime.fromisoformat(item['due_at'])
     tentative=item.get('confidence')=='needs_check'
-    if is_late:
-        return dict(course=course,title=title,due_text=due.strftime('%m/%d')+'（'+WEEKDAY[due.weekday()]+'）'+due.strftime('%H:%M')+' 截止',
-            countdown='已過期',tentative=tentative,kind='overdue')
-    clock_text='24:00' if due.strftime('%H:%M')=='00:00' else due.strftime('%H:%M')
-    shown_due=due-timedelta(minutes=1) if clock_text=='24:00' else due
-    day='今天' if shown_due.date()==clock.date() else '明天' if shown_due.date()==(clock+timedelta(days=1)).date() else shown_due.strftime('%m/%d')+'（'+WEEKDAY[shown_due.weekday()]+'）'
-    due_text=day+('' if day.endswith('）') else ' ')+clock_text
-    cd='' if tentative else '還有 '+countdown(shown_due,clock).replace('小時',' 小時').replace('天',' 天')
+    conflict=bool(item.get('deadline_conflicts'))
+    if not item.get('due_at'):
+        return dict(course=course,title=title,due_text='日期未確認',countdown='待確認',tentative=True,conflict=conflict,kind='urgent')
+    due=_to_clock_tz(item['due_at'],clock)
+    shown_due,due_text=_format_due_display(due,clock)
     hours=(shown_due-clock).total_seconds()/3600
+    if is_late or due<=clock:
+        return dict(course=course,title=title,due_text=due_text+' 截止',
+            countdown='已過期',tentative=tentative,conflict=conflict,kind='overdue')
+    cd='' if tentative else '還有 '+countdown(shown_due,clock).replace('小時',' 小時').replace('天',' 天')
     kind='urgent' if (not tentative and 0<hours<=24) else 'upcoming' if hours<=14*24 else 'later'
-    return dict(course=course,title=title,due_text=due_text,countdown=cd,tentative=tentative,kind=kind)
+    return dict(course=course,title=title,due_text=due_text,countdown=cd,tentative=tentative,conflict=conflict,kind=kind)
 
 
 def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=(),parked=0):
@@ -225,10 +235,17 @@ def digest_caption(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=()
     late,soon,upcoming,left=digest_sections(active,clock,shown=shown,urgent_keys=urgent_keys)
     parts=[header]
     if soon:
-        parts.append('最近：'+item_label(soon[0])+'（'+due_line(soon[0],clock)+'）')
+        first=soon[0]
+        if not first.get('due_at'):
+            parts.append('最近：'+item_label(first)+'（日期未確認）')
+        elif _to_clock_tz(first['due_at'],clock)<=clock:
+            _,due_text=_format_due_display(_to_clock_tz(first['due_at'],clock),clock)
+            parts.append('已過期：'+item_label(first)+'（'+due_text+' 截止）')
+        else:
+            parts.append('最近：'+item_label(first)+'（'+due_line(first,clock)+'）')
     elif late:
-        due=datetime.fromisoformat(late[0]['due_at'])
-        parts.append('已過期：'+item_label(late[0])+'（'+due.strftime('%m/%d %H:%M')+' 截止）')
+        _,due_text=_format_due_display(_to_clock_tz(late[0]['due_at'],clock),clock)
+        parts.append('已過期：'+item_label(late[0])+'（'+due_text+' 截止）')
     elif upcoming:
         parts.append('最近：'+item_label(upcoming[0])+'（'+due_line(upcoming[0],clock)+'）')
     else:
@@ -334,13 +351,13 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
             import card_render
             spec=digest_card_spec(active,clock,header=header,shown=shown,urgent_keys=urgent_keys,
                 packages=len(packages),gaps=gaps,parked=len(parked))
-            card_path=card_render.render_card_png(config,spec,folder/'今日學業.png')
+            card_path=card_render.render_card_png(config,spec,folder/'今日學業.png',timeout=30)
             if card_path:
                 payload['photo']=dict(path=str(card_path),sha256=hashlib.sha256(card_path.read_bytes()).hexdigest())
                 payload['caption']=digest_caption(active,clock,header=header,shown=shown,urgent_keys=urgent_keys,
                     packages=len(packages),gaps=gaps,parked=len(parked))
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging;logging.getLogger(__name__).warning('digest card render failed: %s',exc)
     with workflow.connection() as db:
         db.execute('BEGIN IMMEDIATE')
         # Unique slot metadata and durable outbox are committed together.
