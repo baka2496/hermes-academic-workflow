@@ -24,8 +24,8 @@ def academic_question(workflow,text):
     return any(len(n)>=2 and n in text.lower() for n in names)
 # "體育課在哪裡上課" matched none of the old words, so the bot searched files and logs for 3.5 minutes
 # although the announcement was already stored; action=course answers it from local data.
-COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、成績比例／評分標準／考試方式、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名（查舊公告、成績比例或特定主題可帶 text="關鍵字" 搜整學期全部公告，不只看最新 3 篇），'
-             '照它的資料（含待辦「內容：」、開學公告與附件檔名）回答；只有問成績比例、評分標準、考試規則等且公告文字裡找不到答案、而開學公告附了圖片（.jpg/.png）或 PDF/DOCX 時，才接著呼叫 action=read_attachment 讀出附件內文（不要每次問教室或一般公告就下載讀圖）。不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
+COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、成績比例／評分標準／考試方式、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名、text=問題關鍵字，'
+             '它會一次搜尋整學期全部公告與本地已索引的附件內容（含黑板照片、PDF、DOCX、PPTX），照它的資料回答；不可只看最新 3 篇沒寫就說未確認，若回傳提示尚有未索引附件且開學／相關公告附了圖片或檔案，才接著呼叫 action=read_attachment 即時讀取並自動快取。不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
              '問學校行事曆、哪天放假／停課／補假、期末考週、彈性週或每週固定課表時，用 action=calendar（text 可填日期或關鍵字），照它的資料回答；工具回錯誤就照實說未確認，不要自己猜日期。'
              '要題目、講義、附件或檔案時用 action=attachment、key=課名、text=作業或公告名稱，'
              '照它回的 files 每個檔案一行寫 MEDIA:路徑傳給本人，直接傳檔；工具回錯誤就照實說失敗，不要說已接單或另派別人。'

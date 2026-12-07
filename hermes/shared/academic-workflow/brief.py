@@ -260,41 +260,78 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
     lines=[]
     checked=max((s['observed_at'] for s in workflow.sources() if s['source']=='tronclass'),default='')
     q=(query or '').strip()
-    q_terms=[t for t in re.split(r'[\s、,，/／]+',q.lower()) if t]
+    import attachment_index
+    primary_terms,expanded_terms=attachment_index.expand_search_terms(q)
     # Asking for grading/syllabus often lives in the opening-week announcement ("上課須知" / "期中" / "期末").
     syllabus_q=bool(q and re.search(r'成績|比例|配分|評分|大綱|規則|方式|書|課本|須知|開學',q))
     for title in matched:
         lines.append('🏫 '+title+('（資料 '+checked[11:16]+' 更新）' if checked else ''))
         all_posts=sorted((x for x in items if x.get('course')==title and x.get('kind')=='announcement' and not x.get('closed')),
             key=lambda x:x.get('published_at') or '',reverse=True)
-        if q_terms:
-            def _post_hits(p):
-                blob=((p.get('title') or '')+' '+(p.get('description') or '')+' '+' '.join(f['name'] for f in files_of(p))).lower()
-                return any(t in blob for t in q_terms)
-            direct_hits=[p for p in all_posts if _post_hits(p)]
+        if primary_terms:
+            def _score_blob(blob):
+                low=blob.lower()
+                p_hits=sum(1 for t in primary_terms if t in low)
+                e_hits=sum(1 for t in expanded_terms if t in low)
+                return (p_hits,e_hits)
+            scored_posts=[]
+            for p in all_posts:
+                blob=(p.get('title') or '')+' '+(p.get('description') or '')+' '+' '.join(f['name'] for f in files_of(p))
+                sc=_score_blob(blob)
+                if sc[0]>0 or (syllabus_q and sc[1]>0):
+                    scored_posts.append((sc,p))
+            scored_posts.sort(key=lambda x:(-x[0][0],-x[0][1],x[1].get('published_at') or ''),reverse=False)
+            direct_hits=[p for _,p in scored_posts]
             shown_hits=direct_hits[:6]
+            shown_keys=set()
             if direct_hits:
                 lines.append('🔎 公告搜尋「'+q+'」（共 '+str(len(all_posts))+' 篇，命中 '+str(len(direct_hits))+' 篇）')
                 for post in shown_hits:
+                    shown_keys.add(post.get('key'))
                     day=datetime.fromisoformat(post['published_at']) if post.get('published_at') else None
                     stamp='今天' if day and day.date()==clock.date() else day.strftime('%m/%d') if day else '日期未知'
                     body=re.sub(r'\s+',' ',post.get('description') or '').strip()
                     if len(body)>360:body=body[:360]+'…'
+                    # Keep full raw title in search results so follow-up read_attachment calls can match uniquely.
                     lines.append('• '+stamp+' '+(post.get('title') or '')+('：'+body if body else ''))
                     for file in files_of(post):lines.append('  📎 '+file['name'])
                 if len(direct_hits)>len(shown_hits):
                     lines.append('＋另有 '+str(len(direct_hits)-len(shown_hits))+' 篇命中未列')
-            else:
+            # Search ALL locally indexed attachment texts (blackboard photos, PDFs, DOCX, PPTX) across the whole semester!
+            cached_atts=workflow.course_attachment_texts(title) if hasattr(workflow,'course_attachment_texts') else []
+            att_hits=[]
+            for rec in cached_atts:
+                sc=_score_blob((rec.get('filename') or '')+' '+(rec.get('content') or ''))
+                if sc[0]>0 or sc[1]>0:
+                    att_hits.append((sc,rec))
+            att_hits.sort(key=lambda x:(-x[0][0],-x[0][1]))
+            if att_hits:
+                lines.append('📎 附件全文命中（已索引 '+str(len(cached_atts))+' 份，命中 '+str(len(att_hits))+' 份）')
+                for _,rec in att_hits[:4]:
+                    parent=raw.get(rec.get('item_key'),{})
+                    ptitle=(parent.get('title') or '')
+                    snip=attachment_index.search_snippet(rec.get('content',''),primary_terms+expanded_terms,max_chars=260)
+                    label=(ptitle+' / ' if ptitle else '')+rec.get('filename','')
+                    lines.append('• '+label+'：'+snip)
+                if len(att_hits)>4:
+                    lines.append('＋另有 '+str(len(att_hits)-4)+' 份附件命中未列')
+            if not direct_hits and not att_hits:
                 lines.append('🔎 公告搜尋「'+q+'」：共 '+str(len(all_posts))+' 篇公告無直接字面命中，改列最新公告')
                 for n,post in enumerate(all_posts[:announcements]):
+                    shown_keys.add(post.get('key'))
                     day=datetime.fromisoformat(post['published_at']) if post.get('published_at') else None
                     stamp='今天' if day and day.date()==clock.date() else day.strftime('%m/%d') if day else '日期未知'
                     body=re.sub(r'\s+',' ',post.get('description') or '').strip() if n==0 else ''
                     lines.append('• '+stamp+' '+short_title(post.get('title'),title)+('：'+body if body else ''))
                     for file in files_of(post):lines.append('  📎 '+file['name'])
-            # Always preserve the earliest 2 opening announcements for grading/syllabus queries (never cut by [:6]).
-            if syllabus_q and all_posts:
-                shown_keys={p.get('key') for p in shown_hits}
+            # Count any unindexed attachments in this course so the bot knows whether background indexing is still catching up.
+            all_course_fids={str(f['id']) for x in items if x.get('course')==title and not x.get('closed') for f in files_of(x) if attachment_index.classify_ext(f.get('name'))!='unsupported'}
+            indexed_map=workflow.attachment_index_map() if hasattr(workflow,'attachment_index_map') else {}
+            unindexed=sum(1 for fid in all_course_fids if fid not in indexed_map or indexed_map[fid].get('status')=='failed')
+            if unindexed:
+                lines.append('ℹ️ 本課尚有 '+str(unindexed)+' 個附件待背景索引（需要即時讀取請用 action=read_attachment）')
+            # Preserve earliest 2 opening announcements for grading/syllabus queries if not already shown and no attachment hit yet.
+            if syllabus_q and all_posts and not att_hits:
                 opening=[p for p in all_posts[-2:] if p.get('key') not in shown_keys]
                 if opening:
                     lines.append('📜 開學公告（評分／規則可能附在圖片或檔案內）：')
@@ -606,18 +643,129 @@ def _extract_file_pages(path):
     return [],f'不支援直接擷取 {ext or "此格式"} 內文，請改用 action=attachment 傳原檔。'
 
 
+def _search_pages(fname,pages,q):
+    """Search extracted document pages with exact-vs-partial warning so student ID/name lookups stay accurate."""
+    q_low=(q or '').strip().lower()
+    terms=[t for t in re.split(r'\s+',q_low) if t]
+    matches=[]
+    if not q_low:
+        full='\n\n'.join(f'[{label}]\n{t.strip()}' for label,t in pages if t.strip())
+        if len(full)>2500:full=full[:2500]+'\n…（內容較長，可帶 query 關鍵字精準搜尋）'
+        return f'📄 {fname}（共 {len(pages)} 頁）：\n{full}',matches
+    exact_hits=[];partial_hits=[];exact_count=0;partial_count=0
+    for label,page_text in pages:
+        plines=page_text.splitlines()
+        matched_idx=[];is_partial=False
+        for idx,ln in enumerate(plines):
+            low=ln.lower()
+            if q_low in low or (len(terms)>1 and all(t in low for t in terms)):
+                matched_idx.append(idx)
+        if not matched_idx and len(terms)>1:
+            for idx,ln in enumerate(plines):
+                if any(t in ln.lower() for t in terms):matched_idx.append(idx)
+            if matched_idx:is_partial=True
+        if matched_idx:
+            seen=set();snippets=[]
+            for idx in matched_idx[:5]:
+                lo=max(0,idx-3);hi=min(len(plines),idx+4)
+                block='\n'.join(plines[i] for i in range(lo,hi) if i not in seen)
+                seen.update(range(lo,hi))
+                if block.strip():snippets.append(block.strip())
+            if snippets:
+                hit_text=f'[{label}]\n'+'\n---\n'.join(snippets)
+                if is_partial:
+                    partial_hits.append(hit_text);partial_count+=len(matched_idx)
+                else:
+                    exact_hits.append(hit_text);exact_count+=len(matched_idx)
+                matches.append(dict(file=fname,page=label,partial=is_partial,excerpt=hit_text))
+    if exact_hits:
+        joined='\n\n'.join(exact_hits)
+        if len(joined)>2800:joined=joined[:2800]+'\n…（結果較長已截斷）'
+        return f'📄 {fname}（共 {len(pages)} 頁，搜尋「{q}」命中 {exact_count} 筆）：\n{joined}',matches
+    if partial_hits:
+        joined='\n\n'.join(partial_hits)
+        if len(joined)>2800:joined=joined[:2800]+'\n…（結果較長已截斷）'
+        return f'📄 {fname}（共 {len(pages)} 頁，⚠️ 僅部分關鍵字符合，未確認為同一筆，請核對，共 {partial_count} 處）：\n{joined}',matches
+    return f'📄 {fname}（共 {len(pages)} 頁）：找不到「{q}」。',matches
+
+
+def _split_cached_pages(text):
+    parts=re.split(r'(?m)^\[(第 \d+ 頁|投影片 \d+|全文)\]\s*$',text or '')
+    if len(parts)>=3:
+        out=[]
+        for i in range(1,len(parts)-1,2):
+            out.append((parts[i],parts[i+1].strip()))
+        return out or [('全文',text or '')]
+    return [('全文',text or '')]
+
+
 def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,look_fn=None):
-    """Download a course attachment (PDF/DOCX/text/image) and read or search its content (e.g. seating list, grading blackboard photo)."""
+    """Read or search a course attachment (PDF/DOCX/PPTX/text/image), using SQLite cache first."""
+    import attachment_index,vision
+    q=(query or '').strip()
+    q_low=q.lower()
+    primary_terms,expanded_terms=attachment_index.expand_search_terms(q)
+
+    # Match the item first so cached attachments return instantly without downloading.
+    found=course(workflow,name,now=now)
+    if not found['matched']:
+        return dict(error='no_attachment',text=found['text'],files=[],matches=[])
+    candidates=[x for x in workflow.inbox_items() if x.get('course') in found['matched'] and files_of(x) and not x.get('closed')]
+    wanted=re.sub(r'[\s#＃【】「」]','',title or '').lower()
+    norm=lambda text:re.sub(r'[\s#＃【】「」]','',text or '').lower()
+    if wanted:
+        candidates=[x for x in candidates if wanted in norm((x.get('title') or '')+' '.join(f['name'] for f in files_of(x)))]
+        candidates.sort(key=lambda x:(norm(x.get('title'))!=wanted,len(norm(x.get('title')))))
+    else:
+        open_keys={x['key'] for x in workflow.agenda(now=now) if x.get('human_state')=='open'}
+        homework=sorted((x for x in candidates if x.get('kind')=='homework' and x.get('key') in open_keys),key=lambda x:x.get('due_at') or '9999')
+        candidates=homework[:1] or sorted(candidates,key=lambda x:x.get('published_at') or '',reverse=True)[:1]
+    if not candidates:
+        return dict(error='no_attachment',text='「'+(name or '')+(' '+title if title else '')+'」在 TronClass 紀錄裡沒有附件（未確認是否只在課堂發放）。',files=[],matches=[])
+
+    item=candidates[0]
+    item_files=files_of(item)
+    file_meta_by_name={Path(f['name']).name:f for f in item_files}
+
+    cached_records={}
+    if hasattr(workflow,'get_attachment_index'):
+        for f in item_files:
+            rec=workflow.get_attachment_index(f['id'])
+            if rec and rec.get('status')=='ok' and rec.get('content'):
+                cached_records[Path(f['name']).name]=rec
+
+    def _format_cached(fname,rec):
+        txt=rec['content']
+        if rec.get('kind')=='image':
+            if q_low:
+                snip=attachment_index.search_snippet(txt,primary_terms+expanded_terms,max_chars=1200)
+                hit=any(t in txt.lower() for t in (primary_terms+expanded_terms))
+                return f'🖼️ {fname}（本地索引快取）：\n{snip}',([dict(file=fname,page='快取索引',partial=False,excerpt=snip)] if hit else [])
+            body=txt[:2500]+('\n…（內容較長，可帶 query 關鍵字精準搜尋）' if len(txt)>2500 else '')
+            return f'🖼️ {fname}（本地索引快取）：\n{body}',[]
+        return _search_pages(fname,_split_cached_pages(txt),q)
+
+    if len(cached_records)==len(item_files):
+        out_sections=[];all_matches=[];paths=[]
+        for f in item_files:
+            fname=Path(f['name']).name
+            rec=cached_records[fname]
+            if rec.get('local_path'):paths.append(rec['local_path'])
+            sec,m=_format_cached(fname,rec)
+            out_sections.append(sec);all_matches.extend(m)
+        return dict(text='\n\n'.join(out_sections),files=paths,item=item['key'],matches=all_matches,cached=True)
+
     dl=attachment(config,workflow,name,title,run=run,now=now)
     if not dl.get('files'):
         return dict(error='no_attachment',text=dl.get('text') or '找不到可讀取的附件。',files=[],matches=[])
-    q=(query or '').strip()
-    q_low=q.lower()
-    terms=[t for t in re.split(r'\s+',q_low) if t]
     out_sections=[];all_matches=[]
-    import vision
     for fpath in dl['files']:
         fname=Path(fpath).name
+        fmeta=file_meta_by_name.get(fname)
+        if fname in cached_records:
+            sec,m=_format_cached(fname,cached_records[fname])
+            out_sections.append(sec);all_matches.extend(m)
+            continue
         if Path(fpath).suffix.lower() in vision.IMAGE_EXT:
             base_q='請完整抄出圖片中的重點文字、評分比例、日期與規則。'
             question=(f'請重點查找「{q}」，並{base_q}') if q else base_q
@@ -625,10 +773,13 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,l
             looked=reader(fpath,question)
             if looked and not looked.get('error') and looked.get('text'):
                 txt=str(looked['text']).strip()
-                if len(txt)>2500:txt=txt[:2500]+'\n…（內容較長已截斷）'
-                out_sections.append(f'🖼️ {fname}（看圖辨識）：\n{txt}')
-                if not q_low or any(t in txt.lower() for t in terms):
-                    all_matches.append(dict(file=fname,page='圖片',partial=False,excerpt=txt))
+                if fmeta and hasattr(workflow,'set_attachment_index'):
+                    workflow.set_attachment_index(fmeta['id'],item_key=item['key'],course=item.get('course') or '',
+                        filename=fname,kind='image',status='ok',content=txt[:80000],local_path=fpath,indexed_at=now)
+                shown_txt=txt[:2500]+('\n…（內容較長已截斷）' if len(txt)>2500 else '')
+                out_sections.append(f'🖼️ {fname}（看圖辨識）：\n{shown_txt}')
+                if not q_low or any(t in txt.lower() for t in (primary_terms+expanded_terms)):
+                    all_matches.append(dict(file=fname,page='圖片',partial=False,excerpt=shown_txt))
             else:
                 msg=(looked or {}).get('message') or '看圖辨識失敗'
                 out_sections.append(f'🖼️ {fname}：{msg}（可用 action=attachment 傳原圖直接看）')
@@ -637,47 +788,12 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,l
         if note:
             out_sections.append(f'📄 {fname}：{note}')
             continue
-        if q_low:
-            exact_hits=[];partial_hits=[];exact_count=0;partial_count=0
-            for label,page_text in pages:
-                plines=page_text.splitlines()
-                matched_idx=[];is_partial=False
-                for idx,ln in enumerate(plines):
-                    low=ln.lower()
-                    if q_low in low or (len(terms)>1 and all(t in low for t in terms)):
-                        matched_idx.append(idx)
-                if not matched_idx and len(terms)>1:
-                    for idx,ln in enumerate(plines):
-                        if any(t in ln.lower() for t in terms):matched_idx.append(idx)
-                    if matched_idx:is_partial=True
-                if matched_idx:
-                    seen=set();snippets=[]
-                    for idx in matched_idx[:5]:
-                        lo=max(0,idx-3);hi=min(len(plines),idx+4)
-                        block='\n'.join(plines[i] for i in range(lo,hi) if i not in seen)
-                        seen.update(range(lo,hi))
-                        if block.strip():snippets.append(block.strip())
-                    if snippets:
-                        hit_text=f'[{label}]\n'+'\n---\n'.join(snippets)
-                        if is_partial:
-                            partial_hits.append(hit_text);partial_count+=len(matched_idx)
-                        else:
-                            exact_hits.append(hit_text);exact_count+=len(matched_idx)
-                        all_matches.append(dict(file=fname,page=label,partial=is_partial,excerpt=hit_text))
-            if exact_hits:
-                joined='\n\n'.join(exact_hits)
-                if len(joined)>2800:joined=joined[:2800]+'\n…（結果較長已截斷）'
-                out_sections.append(f'📄 {fname}（共 {len(pages)} 頁，搜尋「{q}」命中 {exact_count} 筆）：\n{joined}')
-            elif partial_hits:
-                joined='\n\n'.join(partial_hits)
-                if len(joined)>2800:joined=joined[:2800]+'\n…（結果較長已截斷）'
-                out_sections.append(f'📄 {fname}（共 {len(pages)} 頁，⚠️ 僅部分關鍵字符合，未確認為同一筆，請核對，共 {partial_count} 處）：\n{joined}')
-            else:
-                out_sections.append(f'📄 {fname}（共 {len(pages)} 頁）：找不到「{q}」。')
-        else:
-            full='\n\n'.join(f'[{label}]\n{t.strip()}' for label,t in pages if t.strip())
-            if len(full)>2500:full=full[:2500]+'\n…（內容較長，可帶 query 關鍵字精準搜尋）'
-            out_sections.append(f'📄 {fname}（共 {len(pages)} 頁）：\n{full}')
+        full_doc='\n\n'.join(f'[{label}]\n{t.strip()}' for label,t in pages if t.strip())
+        if fmeta and full_doc and hasattr(workflow,'set_attachment_index'):
+            workflow.set_attachment_index(fmeta['id'],item_key=item['key'],course=item.get('course') or '',
+                filename=fname,kind=attachment_index.classify_ext(fname),status='ok',content=full_doc[:80000],local_path=fpath,indexed_at=now)
+        sec,m=_search_pages(fname,pages,q)
+        out_sections.append(sec);all_matches.extend(m)
     return dict(text='\n\n'.join(out_sections),files=dl['files'],item=dl.get('item'),matches=all_matches)
 
 

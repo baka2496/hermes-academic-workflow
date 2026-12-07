@@ -79,6 +79,15 @@ def tick(config,workflow,*,collect=False):
         last=workflow.get_meta('last_collection_at')
         due=not last or datetime.fromisoformat(iso())-datetime.fromisoformat(last)>=timedelta(minutes=config.get('collection_minutes',30))
         if collect or due:collect_sources(workflow,config)
+        try:
+            import attachment_index
+            indexed=attachment_index.index_pending_attachments(
+                config,workflow,
+                max_text=int(config.get('index_max_text_per_tick',10)),
+                max_images=int(config.get('index_max_images_per_tick',3)),
+            )
+        except Exception as exc:
+            indexed={'state':'error','error':type(exc).__name__}
         model=Model(config);native=NativeTasks(config)
         interpreted=interpret_pending(workflow,model)
         # Automatic study materials are optional; when off, no cards are opened or verified.
@@ -88,7 +97,7 @@ def tick(config,workflow,*,collect=False):
             dispatched=workflow.dispatch(native,limit=config.get('max_active_preparations',2))
         else:recovered=reconciled=dispatched=[]
         export=export_agenda(workflow,native=native,preparation=preparing(config))
-        result=dict(state='ok',at=iso(),sis_keepalive=sis_state,interpretation=interpreted,recovery=recovered,reconciled=reconciled,dispatched=dispatched,agenda_path=str(export))
+        result=dict(state='ok',at=iso(),sis_keepalive=sis_state,attachment_index=indexed,interpretation=interpreted,recovery=recovered,reconciled=reconciled,dispatched=dispatched,agenda_path=str(export))
         # Publishing is enabled only after installation and isolated contract verification.
         if config.get('delivery_enabled'):
             from publisher import prepare_digest,prepare_health,TelegramTransport
@@ -228,12 +237,16 @@ def telegram_test(config):
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['status','tick','collect','interpret','dispatch','reconcile','export','submit','import-school','import-mail','doctor','telegram-test'])
+    parser.add_argument('action',choices=['status','tick','collect','index-attachments','interpret','dispatch','reconcile','export','submit','import-school','import-mail','doctor','telegram-test'])
     parser.add_argument('--config');parser.add_argument('--file');parser.add_argument('--task-id')
     parser.add_argument('--no-probe',action='store_true',help='doctor: skip the Telegram API check')
+    parser.add_argument('--max-text',type=int,default=10);parser.add_argument('--max-images',type=int,default=3)
     args=parser.parse_args()
     config,workflow=load(args.config)
     if args.action=='status':result=status(config,workflow)
+    elif args.action=='index-attachments':
+        import attachment_index
+        result=attachment_index.index_pending_attachments(config,workflow,max_text=args.max_text,max_images=args.max_images)
     elif args.action=='doctor':
         result=doctor(config,workflow,probe=not args.no_probe)
         print(json.dumps(result,ensure_ascii=False,indent=2,default=str))

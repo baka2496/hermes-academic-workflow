@@ -47,19 +47,23 @@ class CourseSearchAndImageAttachmentTests(unittest.TestCase):
         self.assertIn('另有 2 篇較早公告', res['text'])
         self.assertIn('09/15 世界政治導論 上課須知', res['text'])
 
-    def test_course_full_sentence_query_falls_back_to_latest_announcements(self):
+    def test_course_full_sentence_query_and_true_miss_fallback(self):
         wf = self._seed_fictional_course()
+        # Smart tokenization hits the classroom announcement directly even on a full Chinese sentence
         res = brief.course(wf, '世界政治', now='2026-12-07T23:00:00+08:00', query='世界政治課在哪裡上課')
-        self.assertIn('無直接字面命中，改列最新公告', res['text'])
         self.assertIn('綜合大樓 201 室', res['text'])
+        # Truly unmatched query falls back cleanly to latest announcements
+        res_miss = brief.course(wf, '世界政治', now='2026-12-07T23:00:00+08:00', query='完全不相關關鍵字XYZ')
+        self.assertIn('無直接字面命中，改列最新公告', res_miss['text'])
+        self.assertIn('綜合大樓 201 室', res_miss['text'])
 
     def test_course_grading_query_preserves_opening_post_even_with_many_hits(self):
         wf = self._seed_fictional_course(extra_hits=8)
         res = brief.course(wf, '世政課', now='2026-12-07T23:00:00+08:00', query='成績')
         self.assertEqual(res['matched'], ['世界政治導論'])
-        # Direct hit count is exact (8), truncated to 6 with explicit overflow note
-        self.assertIn('命中 8 篇', res['text'])
-        self.assertIn('另有 2 篇命中未列', res['text'])
+        # 8 literal "成績" posts + 1 opening post matching synonym "評分" = 9 hits, capped at 6 with overflow note
+        self.assertIn('命中 9 篇', res['text'])
+        self.assertIn('另有 3 篇命中未列', res['text'])
         # Opening syllabus announcement is still preserved in its own section
         self.assertIn('09/15 世界政治導論 上課須知', res['text'])
         self.assertIn('syllabus_board.jpg', res['text'])
@@ -111,9 +115,11 @@ class CourseSearchAndImageAttachmentTests(unittest.TestCase):
         )
         self.assertEqual(res_no_hit['matches'], [])
 
-        # Vision failure returns clear fallback message
+        # Vision failure on an uncached workflow returns clear fallback message
+        wf_fresh = self._seed_fictional_course()
+        cfg_fresh = {'tronclass_repo': str(wf_fresh.root), 'state_dir': str(wf_fresh.root)}
         res_fail = brief.read_attachment(
-            cfg, wf, '世政', '09/15 世界政治導論 上課須知', query='成績',
+            cfg_fresh, wf_fresh, '世政', '09/15 世界政治導論 上課須知', query='成績',
             run=fake_download, now='2026-12-07T23:00:00+08:00',
             look_fn=lambda p, q: dict(error='timeout', message='看圖逾時'),
         )

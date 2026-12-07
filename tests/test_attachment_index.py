@@ -1,0 +1,132 @@
+from pathlib import Path
+import types
+import unittest
+import zipfile
+
+import attachment_index
+import brief
+import plugin
+from test_workflow import fixture_root
+from workflow import AcademicWorkflow
+
+
+def _write_fake_pptx(path, slide_text):
+    with zipfile.ZipFile(path, 'w') as zf:
+        zf.writestr(
+            'ppt/slides/slide1.xml',
+            f'<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            f'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            f'<a:t>{slide_text}</a:t></p:sld>',
+        )
+
+
+class AttachmentIndexTests(unittest.TestCase):
+    def test_background_indexing_caches_once_and_powers_instant_course_search(self):
+        root = fixture_root()
+        wf = AcademicWorkflow(root)
+        # Week 5 announcement (neither latest 3 nor earliest 2!) holds a blackboard photo with grading weights.
+        posts = [
+            dict(id='a1', kind='announcement', course='世界政治導論', title='第1週開場', description='歡迎修課', published_at='2026-09-10T10:00:00+08:00', closed=False),
+            dict(id='a2', kind='announcement', course='世界政治導論', title='第2週進度', description='第一章', published_at='2026-09-17T10:00:00+08:00', closed=False),
+            dict(id='a3', kind='announcement', course='世界政治導論', title='第5週規則說明', description='規則詳見黑板照',
+                 published_at='2026-10-08T10:00:00+08:00', closed=False,
+                 source_requirements=dict(attachments=[
+                     dict(id=5001, name='week5_board.jpg', size=10),
+                     dict(id=5002, name='week5_slides.pptx', size=0),
+                 ])),
+            dict(id='a4', kind='announcement', course='世界政治導論', title='第8週講義', description='第四章', published_at='2026-10-29T10:00:00+08:00', closed=False),
+            dict(id='a5', kind='announcement', course='世界政治導論', title='第10週講義', description='第五章', published_at='2026-11-12T10:00:00+08:00', closed=False),
+            dict(id='a6', kind='announcement', course='世界政治導論', title='第12週講義', description='第六章', published_at='2026-11-26T10:00:00+08:00', closed=False),
+        ]
+        wf.ingest('tronclass', 'announcement', posts, complete=True)
+        cfg = {'tronclass_repo': str(root), 'state_dir': str(root)}
+
+        dl_calls = []
+        def fake_dl(argv):
+            fid = argv[3]
+            folder = Path(argv[5])
+            folder.mkdir(parents=True, exist_ok=True)
+            dl_calls.append(fid)
+            if fid == '5001':
+                (folder / 'week5_board.jpg').write_bytes(b'\xff\xd8\xff\xe0123456')
+            elif fid == '5002':
+                _write_fake_pptx(folder / 'week5_slides.pptx', '期末考範圍為第七章至第十二章')
+            return types.SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+
+        vision_calls = []
+        def fake_look(path, prompt):
+            vision_calls.append(path)
+            return dict(text='評分方式：平時成績占 30%，期中報告占 30%，期末筆試占 40%（open book）')
+
+        # First background tick indexes both the JPG and the PPTX
+        r1 = attachment_index.index_pending_attachments(
+            cfg, wf, now='2026-12-07T10:00:00+08:00', max_text=5, max_images=2,
+            download_run=fake_dl, look_fn=fake_look,
+        )
+        self.assertEqual(r1['indexed_images'], 1)
+        self.assertEqual(r1['indexed_text'], 1)
+        self.assertEqual(r1['failed'], 0)
+        self.assertEqual(len(vision_calls), 1)
+
+        # Second tick does ZERO work (already cached in SQLite!)
+        r2 = attachment_index.index_pending_attachments(
+            cfg, wf, now='2026-12-07T10:05:00+08:00', max_text=5, max_images=2,
+            download_run=fake_dl, look_fn=fake_look,
+        )
+        self.assertEqual(r2['indexed_images'], 0)
+        self.assertEqual(r2['indexed_text'], 0)
+        self.assertEqual(len(vision_calls), 1)
+        self.assertEqual(len(dl_calls), 2)
+
+        # Now asking brief.course() for "成績比例" immediately finds the week-5 blackboard photo via SQLite cache!
+        res = brief.course(wf, '世政', now='2026-12-07T23:00:00+08:00', query='成績比例')
+        self.assertIn('附件全文命中', res['text'])
+        self.assertIn('week5_board.jpg', res['text'])
+        self.assertIn('平時成績占 30%', res['text'])
+        self.assertNotIn('尚有', res['text'])
+
+        # Asking about PPTX content also hits instantly
+        res_ppt = brief.course(wf, '世政', now='2026-12-07T23:00:00+08:00', query='期末考範圍')
+        self.assertIn('week5_slides.pptx', res_ppt['text'])
+        self.assertIn('第七章至第十二章', res_ppt['text'])
+
+        # read_attachment also serves from SQLite cache without calling download or vision again!
+        ra = brief.read_attachment(
+            cfg, wf, '世政', '第5週規則說明', query='成績比例',
+            run=lambda _: self.fail('should not download cached file'),
+            look_fn=lambda *_: self.fail('should not re-run vision on cached image'),
+            now='2026-12-07T23:00:00+08:00',
+        )
+        self.assertTrue(ra.get('cached'))
+        self.assertIn('平時成績占 30%', ra['text'])
+        self.assertTrue(len(ra['matches']) >= 1)
+
+    def test_failed_index_backs_off_before_retry(self):
+        root = fixture_root()
+        wf = AcademicWorkflow(root)
+        wf.ingest('tronclass', 'announcement', [
+            dict(id='a1', kind='announcement', course='世界政治導論', title='公告',
+                 published_at='2026-10-01T10:00:00+08:00', closed=False,
+                 source_requirements=dict(attachments=[dict(id=7001, name='board.jpg', size=10)])),
+        ], complete=True)
+        cfg = {'tronclass_repo': str(root), 'state_dir': str(root)}
+        calls = []
+        def fail_dl(argv):
+            calls.append(1)
+            return types.SimpleNamespace(returncode=1, stdout=b'', stderr=b'network error')
+
+        attachment_index.index_pending_attachments(cfg, wf, now='2026-12-07T10:00:00+08:00', download_run=fail_dl)
+        # 10 minutes later: still in 60-min backoff, skipped
+        attachment_index.index_pending_attachments(cfg, wf, now='2026-12-07T10:10:00+08:00', download_run=fail_dl)
+        self.assertEqual(len(calls), 1)
+        # 65 minutes later: retried
+        attachment_index.index_pending_attachments(cfg, wf, now='2026-12-07T11:05:00+08:00', download_run=fail_dl)
+        self.assertEqual(len(calls), 2)
+
+    def test_course_rule_keeps_anti_false_unconfirmed_guard(self):
+        self.assertIn('不可只看最新 3 篇沒寫就說未確認', plugin.COURSE_RULE)
+        self.assertIn('本地已索引的附件內容', plugin.COURSE_RULE)
+
+
+if __name__ == '__main__':
+    unittest.main()

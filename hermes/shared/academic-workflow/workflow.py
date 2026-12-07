@@ -59,6 +59,18 @@ class AcademicWorkflow:
                   outbox_key TEXT,part TEXT,state TEXT,receipt TEXT,updated_at TEXT,
                   PRIMARY KEY(outbox_key,part));
                 CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT);
+                CREATE TABLE IF NOT EXISTS attachment_index(
+                  file_id TEXT PRIMARY KEY,
+                  item_key TEXT NOT NULL,
+                  course TEXT NOT NULL,
+                  filename TEXT NOT NULL,
+                  kind TEXT NOT NULL,
+                  status TEXT NOT NULL,
+                  content TEXT NOT NULL,
+                  error TEXT,
+                  local_path TEXT,
+                  indexed_at TEXT NOT NULL,
+                  retry_at TEXT);
             ''')
 
     @contextmanager
@@ -108,6 +120,37 @@ class AcademicWorkflow:
 
     def delete_meta(self,key):
         with self.connection() as db:db.execute('DELETE FROM metadata WHERE key=?',(key,))
+
+    def get_attachment_index(self,file_id):
+        with self.connection() as db:
+            row=db.execute('SELECT * FROM attachment_index WHERE file_id=?',(str(file_id),)).fetchone()
+            return dict(row) if row else None
+
+    def set_attachment_index(self,file_id,*,item_key,course,filename,kind,status,content='',error=None,local_path=None,indexed_at=None,retry_at=None):
+        stamp=iso(indexed_at)
+        with self.connection() as db:
+            db.execute(
+                '''INSERT INTO attachment_index(file_id,item_key,course,filename,kind,status,content,error,local_path,indexed_at,retry_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(file_id) DO UPDATE SET
+                     item_key=excluded.item_key,course=excluded.course,filename=excluded.filename,
+                     kind=excluded.kind,status=excluded.status,content=excluded.content,
+                     error=excluded.error,local_path=excluded.local_path,
+                     indexed_at=excluded.indexed_at,retry_at=excluded.retry_at''',
+                (str(file_id),str(item_key or ''),str(course or ''),str(filename or ''),str(kind or ''),
+                 str(status),str(content or ''),error,str(local_path) if local_path else None,stamp,retry_at),
+            )
+
+    def course_attachment_texts(self,course):
+        with self.connection() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT * FROM attachment_index WHERE course=? AND status='ok' ORDER BY indexed_at DESC,file_id",
+                (str(course or ''),),
+            )]
+
+    def attachment_index_map(self):
+        with self.connection() as db:
+            return {r['file_id']:dict(r) for r in db.execute('SELECT * FROM attachment_index')}
 
     def meta_items(self,prefix):
         with self.connection() as db:
