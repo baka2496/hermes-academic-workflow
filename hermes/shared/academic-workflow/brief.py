@@ -236,32 +236,74 @@ def bare(name):
     return re.sub(r'[（(][^）)]*[）)]?$','',name or '').strip().lower()
 
 
-def course(workflow,name,*,now=None,announcements=3):
+def course(workflow,name,*,now=None,announcements=3,query=''):
     """One course's latest announcements and open deadlines, from the locally collected TronClass data.
-    "體育課在哪裡上課" took 3.5 minutes of searching files and logs; the answer was already stored here."""
+    "體育課在哪裡上課" took 3.5 minutes of searching files and logs; the answer was already stored here.
+    When `query` is given, searches across ALL announcements/forums/homeworks/materials (not just the latest 3)."""
     clock=datetime.fromisoformat(now) if now else datetime.now().astimezone()
     wanted=bare(re.sub(r'課$','',(name or '').strip()))
     items=workflow.inbox_items()
     raw={x.get('key'):x for x in items}
     names=sorted({x.get('course') for x in items if x.get('course')})
     matched=[n for n in names if wanted and (wanted in bare(n) or bare(n) in wanted)]
+    if not matched and len(wanted)>=2:
+        def _subseq(needle,haystack):
+            it=iter(haystack)
+            return all(ch in it for ch in needle)
+        matched=[n for n in names if _subseq(wanted,bare(n))]
     if not matched:
         return dict(text='找不到「'+(name or '')+'」這門課。目前的課：'+'、'.join(names),matched=[])
     lines=[]
     checked=max((s['observed_at'] for s in workflow.sources() if s['source']=='tronclass'),default='')
+    q=(query or '').strip()
+    q_terms=[t for t in re.split(r'[\s、,，/／]+',q.lower()) if t]
+    # Asking for grading/syllabus often lives in the opening-week announcement ("上課須知" / "期中" / "期末").
+    syllabus_q=bool(q and re.search(r'成績|比例|配分|評分|大綱|規則|方式|書|課本|須知|開學',q))
     for title in matched:
         lines.append('🏫 '+title+('（資料 '+checked[11:16]+' 更新）' if checked else ''))
-        posts=sorted((x for x in items if x.get('course')==title and x.get('kind')=='announcement' and not x.get('closed')),
-            key=lambda x:x.get('published_at') or '',reverse=True)[:announcements]
-        lines.append('📢 最新公告' if posts else '📢 沒有公告')
-        for n,post in enumerate(posts):
-            day=datetime.fromisoformat(post['published_at']) if post.get('published_at') else None
-            stamp='今天' if day and day.date()==clock.date() else day.strftime('%m/%d') if day else '日期未知'
-            # 11/25: every body was cut at 120 characters mid-sentence ("…上課 第一章～第六章") with no mark.
-            # The newest one is shown whole; older ones by title, so nothing reads as complete when it is not.
-            body=re.sub(r'\s+',' ',post.get('description') or '').strip() if n==0 else ''
-            lines.append('• '+stamp+' '+short_title(post.get('title'),title)+('：'+body if body else ''))
-            for file in files_of(post):lines.append('  📎 '+file['name'])
+        all_posts=sorted((x for x in items if x.get('course')==title and x.get('kind')=='announcement' and not x.get('closed')),
+            key=lambda x:x.get('published_at') or '',reverse=True)
+        if q_terms:
+            def _post_hits(p):
+                blob=((p.get('title') or '')+' '+(p.get('description') or '')+' '+' '.join(f['name'] for f in files_of(p))).lower()
+                return any(t in blob for t in q_terms)
+            hit_posts=[p for p in all_posts if _post_hits(p)]
+            # Always include the earliest 2 announcements when asking about syllabus/grading in case details are inside attached photos.
+            if syllabus_q and all_posts:
+                earliest=all_posts[-2:]
+                for ep in earliest:
+                    if ep not in hit_posts:hit_posts.append(ep)
+            lines.append('🔎 公告搜尋「'+q+'」（共 '+str(len(all_posts))+' 篇，命中 '+str(len(hit_posts))+' 篇）' if hit_posts else '🔎 公告搜尋「'+q+'」：共 '+str(len(all_posts))+' 篇公告均無直接命中')
+            for post in hit_posts[:8]:
+                day=datetime.fromisoformat(post['published_at']) if post.get('published_at') else None
+                stamp='今天' if day and day.date()==clock.date() else day.strftime('%m/%d') if day else '日期未知'
+                body=re.sub(r'\s+',' ',post.get('description') or '').strip()
+                if len(body)>500:body=body[:500]+'…'
+                lines.append('• '+stamp+' '+(post.get('title') or '')+('：'+body if body else ''))
+                for file in files_of(post):lines.append('  📎 '+file['name'])
+            if not hit_posts and all_posts:
+                lines.append('📜 較早／開學公告（可能含圖片附件，可用 action=read_attachment 讀取）：')
+                for post in all_posts[-3:]:
+                    day=datetime.fromisoformat(post['published_at']) if post.get('published_at') else None
+                    stamp=day.strftime('%m/%d') if day else '日期未知'
+                    lines.append('• '+stamp+' '+(post.get('title') or ''))
+                    for file in files_of(post):lines.append('  📎 '+file['name'])
+        else:
+            posts=all_posts[:announcements]
+            lines.append('📢 最新公告' if posts else '📢 沒有公告')
+            for n,post in enumerate(posts):
+                day=datetime.fromisoformat(post['published_at']) if post.get('published_at') else None
+                stamp='今天' if day and day.date()==clock.date() else day.strftime('%m/%d') if day else '日期未知'
+                # 11/25: every body was cut at 120 characters mid-sentence ("…上課 第一章～第六章") with no mark.
+                # The newest one is shown whole; older ones by title, so nothing reads as complete when it is not.
+                body=re.sub(r'\s+',' ',post.get('description') or '').strip() if n==0 else ''
+                lines.append('• '+stamp+' '+(post.get('title') or '')+('：'+body if body else ''))
+                for file in files_of(post):lines.append('  📎 '+file['name'])
+            if len(all_posts)>announcements:
+                older=all_posts[announcements:]
+                earliest=older[-2:]
+                hint='、'.join(((datetime.fromisoformat(p['published_at']).strftime('%m/%d')+' ') if p.get('published_at') else '')+(p.get('title') or '')+('（含附件）' if files_of(p) else '') for p in earliest)
+                lines.append('＋另有 '+str(len(older))+' 篇較早公告（開學含：'+hint+'；查舊公告請帶 text="關鍵字"）')
         forums=sorted((x for x in items if x.get('course')==title and x.get('kind')=='forum' and not x.get('closed')),
             key=lambda x:x.get('published_at') or '',reverse=True)[:announcements]
         if forums:
@@ -547,8 +589,8 @@ def _extract_file_pages(path):
     return [],f'不支援直接擷取 {ext or "此格式"} 內文，請改用 action=attachment 傳原檔。'
 
 
-def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None):
-    """Download a course attachment (PDF/DOCX/text) and read or search its text for specific info (e.g. student ID/seat number)."""
+def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,look_fn=None):
+    """Download a course attachment (PDF/DOCX/text/image) and read or search its content (e.g. seating list, grading blackboard photo)."""
     dl=attachment(config,workflow,name,title,run=run,now=now)
     if not dl.get('files'):
         return dict(error='no_attachment',text=dl.get('text') or '找不到可讀取的附件。',files=[],matches=[])
@@ -556,8 +598,22 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None):
     q_low=q.lower()
     terms=[t for t in re.split(r'\s+',q_low) if t]
     out_sections=[];all_matches=[]
+    import vision
     for fpath in dl['files']:
         fname=Path(fpath).name
+        if Path(fpath).suffix.lower() in vision.IMAGE_EXT:
+            question=q or '請完整抄出圖片中的重點文字、評分比例、日期與規則。'
+            reader=look_fn or (lambda p,ques:vision.look(p,ques,roots=[Path(p).parent],timeout=90))
+            looked=reader(fpath,question)
+            if looked and not looked.get('error') and looked.get('text'):
+                txt=str(looked['text']).strip()
+                if len(txt)>2500:txt=txt[:2500]+'\n…（內容較長已截斷）'
+                out_sections.append(f'🖼️ {fname}（看圖辨識）：\n{txt}')
+                all_matches.append(dict(file=fname,page='圖片',partial=False,excerpt=txt))
+            else:
+                msg=(looked or {}).get('message') or '看圖辨識失敗'
+                out_sections.append(f'🖼️ {fname}：{msg}（可用 action=attachment 傳原圖直接看）')
+            continue
         pages,note=_extract_file_pages(fpath)
         if note:
             out_sections.append(f'📄 {fname}：{note}')

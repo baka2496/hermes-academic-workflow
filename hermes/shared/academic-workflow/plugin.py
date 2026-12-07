@@ -24,12 +24,12 @@ def academic_question(workflow,text):
     return any(len(n)>=2 and n in text.lower() for n in names)
 # "體育課在哪裡上課" matched none of the old words, so the bot searched files and logs for 3.5 minutes
 # although the announcement was already stored; action=course answers it from local data.
-COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名，'
-             '照它的資料（含待辦「內容：」與附件檔名）回答；不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
+COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、成績比例／評分標準／考試方式、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名（查舊公告、成績比例或特定主題務必帶 text="關鍵字" 搜整學期全部公告，不只看最新 3 篇），'
+             '照它的資料（含待辦「內容：」、開學公告與附件檔名）回答；若公告或開學須知附了圖片（.jpg/.png）或 PDF/DOCX，務必接著呼叫 action=read_attachment 讀出附件內文（支援看圖辨識黑板／講義照片），不要只看最新 3 篇沒寫就說未確認！不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
              '問學校行事曆、哪天放假／停課／補假、期末考週、彈性週或每週固定課表時，用 action=calendar（text 可填日期或關鍵字），照它的資料回答；工具回錯誤就照實說未確認，不要自己猜日期。'
              '要題目、講義、附件或檔案時用 action=attachment、key=課名、text=作業或公告名稱，'
              '照它回的 files 每個檔案一行寫 MEDIA:路徑傳給本人，直接傳檔；工具回錯誤就照實說失敗，不要說已接單或另派別人。'
-             '要查附件 PDF／DOCX 裡面的特定資訊（例如點名表序號、分組名單、評分標準）時，用 action=read_attachment（key=課名，text=附件或貼文名稱，query=學號或關鍵字）直接查出內容回答本人。'
+             '要查附件 PDF／DOCX／圖片（.jpg/.png 黑板或講義照）裡面的特定資訊（例如點名表序號、分組名單、評分標準、成績比例）時，用 action=read_attachment（key=課名，text=附件或貼文名稱，query=學號或關鍵字）直接讀出內容回答本人。'
              '要看 TronClass 作業、公告、討論區或課程頁面（成績頁、測驗頁、教材頁、點名頁）的截圖時，直接呼叫 action=screenshot（key=課名，text=作業／公告／頁面名稱），'
              '照它回的 files 單獨一行寫 MEDIA:路徑 直接傳圖給本人；不要說做不到或另派專員。'
              # 11/18 smoke test: a pre-send agent_preferences review on every lookup made one answer take 60 s.
@@ -84,8 +84,8 @@ def register(ctx):
     config,workflow=load(Path(__file__).with_name('config.json'))
     human_turns=OrderedDict();lock=RLock()
     import vision
-    # Photos are cached under the profile; the owner often sends the photo, then the question.
-    image_roots=[Path(config.get('hermes_root',''))/'profiles/commander/cache'] if config.get('hermes_root') else []
+    # Photos are cached under the profile; downloaded TronClass attachments live under state/attachments.
+    image_roots=([Path(config.get('hermes_root',''))/'profiles/commander/cache'] if config.get('hermes_root') else [])+[Path(config.get('state_dir') or workflow.root)/'attachments']
     recent_images={};recent_leave_drafts={};looker=vision.Looker(image_roots)
     def pre_llm_call(session_id='',turn_id='',user_message='',platform='',conversation_history=None,**kwargs):
         history=conversation_history or []
@@ -138,7 +138,7 @@ def register(ctx):
                     result['reply']=built.get('reply','')
             elif action=='course':
                 import brief
-                result=brief.course(workflow,args.get('key',''))
+                result=brief.course(workflow,args.get('key',''),query=args.get('text','') or args.get('query',''))
             elif action=='calendar':
                 import brief
                 result=brief.calendar(config,args.get('text','') or args.get('key',''))
@@ -248,7 +248,7 @@ def register(ctx):
     def post_llm_call(session_id='',turn_id='',**kwargs):
         with lock:human_turns.pop((session_id,turn_id),None)
     ctx.register_tool(name='academic_workflow',toolset='skills',schema={
-        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、討論區、待辦、尚未開放作業與課程教材，含附件檔名；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX 或文字檔內文（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
+        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、開學公告索引、討論區、待辦、尚未開放作業與課程教材，含附件檔名；帶 text=關鍵字 可搜尋整學期全部舊公告（如成績比例、評分方式）；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX、文字檔或圖片（.jpg/.png 自動看圖辨識黑板／講義照）（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
             'action':{'type':'string','enum':['brief','course','calendar','attachment','read_attachment','screenshot','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
             'key':{'type':'string','description':'course/attachment/read_attachment/screenshot/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},
