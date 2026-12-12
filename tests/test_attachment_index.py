@@ -123,6 +123,58 @@ class AttachmentIndexTests(unittest.TestCase):
         attachment_index.index_pending_attachments(cfg, wf, now='2026-12-07T11:05:00+08:00', download_run=fail_dl)
         self.assertEqual(len(calls), 2)
 
+    def test_snippet_prefers_window_with_all_terms(self):
+        # 12/12: "NEO 的密碼" showed page 1 (first "NEO"); the default password was pages later.
+        text = '雲端NEO ERP 介紹。' + '無關內容。' * 200 + '以所註冊的帳號登入NEO系統(密碼為abc123，除非已經改過)'
+        snip = attachment_index.search_snippet(text, ['neo', '密碼'], max_chars=120)
+        self.assertIn('密碼為abc123', snip)
+        self.assertNotIn('雲端NEO ERP 介紹', snip)
+
+    def test_course_supplied_password_goes_to_course_search_not_vault(self):
+        # 12/12: "企業資源規劃NEO的密碼" was answered with "use Vault" although the handout had it.
+        self.assertIn('不要叫本人用 Vault', plugin.COURSE_RULE)
+        self.assertIn('action=course', plugin.COURSE_RULE)
+        wf = AcademicWorkflow(fixture_root())
+        # A private account question is not a course question (Antigravity review, 12/12).
+        self.assertFalse(plugin.academic_question(wf, '我的銀行帳號密碼'))
+
+    def test_longer_course_name_wins_over_the_one_inside_it(self):
+        wf = types.SimpleNamespace(inbox_items=lambda: [dict(course='會計學'), dict(course='會計學實習')])
+        self.assertEqual(plugin.mentioned_courses(wf, '會計學實習的密碼'), ['會計學實習'])
+        self.assertEqual(plugin.mentioned_courses(wf, '會計學和會計學實習'), ['會計學實習', '會計學'])
+        # Second review: a longer name mentioned twice must cover the shorter one both times.
+        self.assertEqual(plugin.mentioned_courses(wf, '會計學實習的作業和會計學實習的密碼'), ['會計學實習'])
+        # Same-length names come out in a fixed order.
+        wf2 = types.SimpleNamespace(inbox_items=lambda: [dict(course='乙課程'), dict(course='甲課程')])
+        self.assertEqual(plugin.mentioned_courses(wf2, '甲課程乙課程'), ['乙課程', '甲課程'])
+
+    def test_system_password_without_course_name_finds_the_course(self):
+        root = fixture_root()
+        wf = AcademicWorkflow(root)
+        wf.ingest('tronclass', 'announcement', [
+            dict(id='n1', kind='announcement', course='企業資源規劃', title='NEO操作手冊', description='登入 NEO ERP 體驗環境',
+                 published_at='2026-09-03T10:00:00+08:00', closed=False)], complete=True)
+        self.assertTrue(plugin.academic_question(wf, 'NEO的密碼是什麼'))
+        self.assertEqual(plugin.system_courses(wf, 'NEO的密碼是什麼'), ['企業資源規劃'])
+        self.assertIn('企業資源規劃', plugin.course_prefetch(wf, 'NEO的密碼是什麼'))
+        self.assertTrue(plugin.academic_question(wf, '企業資源規劃的密碼'))
+        self.assertFalse(plugin.academic_question(wf, '我的銀行帳號密碼'))
+        # A course that merely mentions Gmail does not make "Gmail 密碼" a course question.
+        wf.ingest('tronclass', 'announcement', [
+            dict(id='g1', kind='announcement', course='半導體', title='繳交方式', description='作業請寄到助教 Gmail，期限前寄出即可，逾期不收，謝謝大家配合本學期的課程安排與規定',
+                 published_at='2026-09-04T10:00:00+08:00', closed=False)], complete=False)
+        self.assertEqual(plugin.system_courses(wf, 'Gmail 密碼忘了'), [])
+
+    def test_tools_use_their_own_toolset_not_core_skills(self):
+        # Commander's Telegram toolsets leave the core 'skills' set off, which hid academic_workflow.
+        from unittest.mock import patch
+        registered = {}
+        ctx = types.SimpleNamespace(register_tool=lambda **kw: registered.__setitem__(kw['name'], kw.get('toolset')),
+                                    register_hook=lambda *a, **k: None)
+        with patch.object(plugin, 'load', return_value=({}, AcademicWorkflow(fixture_root()))):
+            plugin.register(ctx)
+        self.assertEqual(registered, {'academic_workflow': 'academic', 'view_image': 'academic'})
+
     def test_course_rule_keeps_anti_false_unconfirmed_guard(self):
         self.assertIn('不可只看最新 3 篇沒寫就說未確認', plugin.COURSE_RULE)
         self.assertIn('本地已索引的附件內容', plugin.COURSE_RULE)

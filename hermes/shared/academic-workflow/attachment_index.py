@@ -179,16 +179,25 @@ def expand_search_terms(query):
 
 
 def search_snippet(text, terms, *, max_chars=260):
-    """Return a clean excerpt around the first matched term, or the leading text."""
+    """Return a clean excerpt around the place that matches the most query terms, or the leading text.
+    12/12: "NEO 的密碼" showed the handout's first page because "NEO" occurs there first; the
+    default password sat pages later next to both words, so pick the window covering most terms."""
     flat = re.sub(r'\s+', ' ', text or '').strip()
     if not flat:
         return ''
     low = flat.lower()
+    wanted = [t.lower() for t in terms if t]
     best = None
-    for t in terms:
-        pos = low.find(t.lower())
-        if pos != -1 and (best is None or pos < best):
-            best = pos
+    best_score = 0
+    for t in wanted:
+        pos = low.find(t)
+        while pos != -1:
+            start = max(0, pos - 60)
+            window = low[start:start + max_chars]
+            score = sum(1 for w in set(wanted) if w in window)
+            if score > best_score or (score == best_score and best is not None and pos < best):
+                best, best_score = pos, score
+            pos = low.find(t, pos + 1)
     if best is None:
         return flat[:max_chars] + ('…' if len(flat) > max_chars else '')
     start = max(0, best - 60)
