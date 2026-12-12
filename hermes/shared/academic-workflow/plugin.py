@@ -12,7 +12,7 @@ from academic import load,status,submit
 from native import NativeTasks
 
 
-ACADEMIC_TOPIC=r'學業|作業|考試|複習|讀書|課|教室|考場|公告|老師|待辦|最近有什麼|有什麼事|重要的事|期限|截止|題目|講義|附件|考卷|截圖|放假|停課|補假|行事曆|校曆|校慶|課表|連假|彈性週|HW|hw|Quiz|quiz|繳交|上傳|草稿|成績單|歷年成績|數位成績單|學期成績|排名|在學證明|註冊|請假|假單|病假|事假|公假|喪假|生理假|缺曠|通識|開課'
+ACADEMIC_TOPIC=r'學業|作業|考試|複習|讀書|課|教室|考場|公告|老師|待辦|最近有什麼|有什麼事|重要的事|期限|截止|題目|講義|附件|考卷|截圖|放假|停課|補假|行事曆|校曆|校慶|課表|連假|彈性週|HW|hw|Quiz|quiz|繳交|上傳|草稿|成績單|歷年成績|數位成績單|學期成績|排名|在學證明|註冊|請假|假單|病假|事假|公假|喪假|生理假|缺曠|通識|開課|帳號|密碼|登入'
 # "傳相對論 HW#3 的題目給我" matched none of these, so the bot never heard of action=attachment; a
 # course name alone is also an academic question.
 
@@ -26,6 +26,8 @@ def academic_question(workflow,text):
 # although the announcement was already stored; action=course answers it from local data.
 COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、成績比例／評分標準／考試方式、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名、text=問題關鍵字，'
              '它會一次搜尋整學期全部公告與本地已索引的附件內容（含黑板照片、PDF、DOCX、PPTX），照它的資料回答；不可只看最新 3 篇沒寫就說未確認，若回傳提示尚有未索引附件且開學／相關公告附了圖片或檔案，才接著呼叫 action=read_attachment 即時讀取並自動快取。不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
+             '課程要用的系統帳號、預設密碼或登入方式（例如 ERP／NEO 體驗環境、模擬軟體、實驗平台）是老師寫在公告或講義裡的上課資料，不是本人的私人秘密：'
+             '一定先用 action=course、key=課名、text=系統名稱加「密碼」或「帳號」搜尋公告與講義，照查到的原文回答並附上出處；查不到才說未確認。這種情況不要叫本人用 Vault 或去按忘記密碼，Vault 只用在本人自己的帳號密碼。'
              '問學校行事曆、哪天放假／停課／補假、期末考週、彈性週或每週固定課表時，用 action=calendar（text 可填日期或關鍵字），照它的資料回答；工具回錯誤就照實說未確認，不要自己猜日期。'
              '要題目、講義、附件或檔案時用 action=attachment、key=課名、text=作業或公告名稱，'
              '照它回的 files 每個檔案一行寫 MEDIA:路徑傳給本人，直接傳檔；工具回錯誤就照實說失敗，不要說已接單或另派別人。'
@@ -58,6 +60,51 @@ PHONE_FORMAT=('\n手機排版：不要用表格、│ 分欄或三個反引號�
 BRIEF_RULE=('問近況（最近／目前有什麼事、重要的事、待辦）時用 action=brief：若回傳有 files，第一行一句簡短結論點出最近待辦與總數，'
             '接著單獨一行寫 MEDIA:路徑 傳送深色待辦卡片（不用把 text 整段重複貼上）；若沒有 files，則一句結論後逐行貼上它的 text，'
             '不可刪項、不可改日期或狀態、不補清單外事項；有「⚠️紀錄矛盾」要照實請本人確認。問單一事項細節才用 action=status。')
+
+
+TOOLSET='academic'
+
+
+# Owner, 12/12: "以後一律都先去那個課程裡找，找過確認沒有才回報". A rule alone did not do it: the model
+# answered "use Vault" for a password printed in the course handout. So when a message names a course,
+# that course's whole-semester announcements and indexed handouts are searched here, before the model
+# answers, and the result rides along in the context.
+PREFETCH_CHARS=3500
+
+
+def mentioned_courses(workflow,text):
+    import brief
+    low=(text or '').lower()
+    found=[]
+    for name in sorted({x.get('course') for x in workflow.inbox_items() if x.get('course')}):
+        short=brief.bare(name)
+        if len(short)>=2 and short in low and name not in found:found.append(name)
+    return found
+
+
+def course_prefetch(workflow,text):
+    import brief
+    courses=mentioned_courses(workflow,text)
+    if not courses:return ''
+    out=''
+    for name in courses[:2]:
+        query=(text or '')
+        for other in courses:query=re.sub(re.escape(brief.bare(other)),' ',query,flags=re.I)
+        query=re.sub(r'\s+',' ',query).strip()
+        try:found=brief.course(workflow,name,query=query)
+        except Exception as exc:
+            out+='\n（已嘗試先搜尋「'+name+'」但失敗：'+type(exc).__name__+'；請改用 action=course 再查一次，查完才可回報。）'
+            continue
+        body=(found or {}).get('text','')
+        if len(body)>PREFETCH_CHARS:body=body[:PREFETCH_CHARS]+'…（後略，需要時用 action=course 或 read_attachment 再查）'
+        out+=('\n【系統已先搜尋「'+name+'」整學期公告與已索引講義，關鍵字「'+(query or '（無）')+'」】\n'+body)
+    if out:
+        out+=('\n回答規則：本人問到這門課的任何事（包括課程系統帳號、預設密碼、教室、規定、作業），一律先依上面的搜尋結果回答並註明出處；'
+              '結果裡沒有時，再用 action=course（換關鍵字）或 action=read_attachment 查附件原文；全部查過仍沒有，才說「這門課的公告與講義都查過，沒有寫」。'
+              '沒查過不可以說未確認，也不可以叫本人用 Vault、按忘記密碼或自己去找。')
+    return out
+
+
 
 
 def current_tool_identity():
@@ -118,6 +165,8 @@ def register(ctx):
         except Exception:pass
         if academic_question(workflow,str(user_message)):
             agenda=workflow.agenda()
+            try:context+=course_prefetch(workflow,str(user_message))+'\n'
+            except Exception:pass
             context+='學業總待辦由 academic_workflow 工具查詢。先查同一份紀錄再回答，不重建來源已有的任務；準備產物與本人完成分開。最新來源紀錄有 '+str(len(agenda))+' 項。'+BRIEF_RULE+COURSE_RULE
             if getattr(platform,'value',platform)=='telegram':context+=PHONE_FORMAT
         return {'context':context} if context else None
@@ -247,7 +296,10 @@ def register(ctx):
         return None
     def post_llm_call(session_id='',turn_id='',**kwargs):
         with lock:human_turns.pop((session_id,turn_id),None)
-    ctx.register_tool(name='academic_workflow',toolset='skills',schema={
+    # 12/11–12/12: after a Hermes update, tools filed under the core 'skills' toolset were dropped because
+    # commander's Telegram toolsets leave 'skills' off; for a day the bot had no academic tool and told the
+    # owner to use Vault for a password printed in the course handout. A plugin's own toolset is on by default.
+    ctx.register_tool(name='academic_workflow',toolset=TOOLSET,schema={
         'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、開學公告索引、討論區、待辦、尚未開放作業與課程教材，含附件檔名；帶 text=關鍵字 可搜尋整學期全部舊公告（如成績比例、評分方式）；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX、文字檔或圖片（.jpg/.png 自動看圖辨識黑板／講義照）（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
             'action':{'type':'string','enum':['brief','course','calendar','attachment','read_attachment','screenshot','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
@@ -263,7 +315,7 @@ def register(ctx):
             'begin_section':{'type':'string','description':'leave_draft：開始節次或時間（如 7、D7 或 15:40）'},
             'end_section':{'type':'string','description':'leave_draft：結束節次或時間（如 8、D8 或 17:30）'},
             'task_id':{'type':'string'}}}},handler=handler)
-    ctx.register_tool(name='view_image',toolset='skills',schema={
+    ctx.register_tool(name='view_image',toolset=TOOLSET,schema={
         'name':'view_image','description':'看本人傳來的照片或截圖：打開 Hermes 暫存的圖片檔，抄出上面的文字、算式與數據。本人傳圖時一定先用它，不要說沒收到圖片。',
         'parameters':{'type':'object','required':['path'],'properties':{
             'path':{'type':'string','description':'圖片路徑（訊息裡 image_url: 後面的路徑）'},

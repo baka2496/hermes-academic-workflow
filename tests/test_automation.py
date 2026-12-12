@@ -791,6 +791,19 @@ class CourseQuestionTests(unittest.TestCase):
         self.assertIn('籃排球場',json.loads(tools['academic_workflow']['handler']({'action':'course','key':'體育'}))['text'])
 
 
+    def test_naming_a_course_searches_it_before_the_model_answers(self):
+        # Owner, 12/12: "以後一律都先去那個課程裡找，找過確認沒有才回報" (bot had said "use Vault" for a
+        # password printed in the course handout without looking).
+        import plugin
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
+            'register_tool':lambda s,**k:None})()
+        with patch.object(plugin,'load',return_value=({},self.workflow())):plugin.register(ctx)
+        context=ctx.hooks['pre_llm_call'](platform='telegram',user_message='體育在哪裡上課')['context']
+        self.assertIn('系統已先搜尋',context);self.assertIn('籃排球場',context)
+        self.assertIn('不可以叫本人用 Vault',context)
+        plain=ctx.hooks['pre_llm_call'](platform='telegram',user_message='最近有什麼事')['context']
+        self.assertNotIn('系統已先搜尋',plain)
+
 class ClearDigestTests(unittest.TestCase):
     """Owner, 11/16: "根本就不清楚想要表達什麼" about 「‼️1116第六次考試｜11/16（3小時）」 under
     「115學年度輔仁…｜11/11（已過期?）」, sent four times between 22:39 and 12:04."""

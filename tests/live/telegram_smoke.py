@@ -44,6 +44,15 @@ def source_items():
     return rows
 
 
+def course_password():
+    """(course, password) from an indexed handout line such as 「密碼為xxx，除非已經改過」."""
+    db=sqlite3.connect(STATE)
+    for course,content in db.execute("select course,content from attachment_index where content like '%NEO%' and content like '%密碼為%'"):
+        found=re.search(r'密碼為\s*([A-Za-z0-9]+)',content or '')
+        if found:return course,found.group(1)
+    return None
+
+
 def files(item):
     return [x for x in ((item.get('source_requirements') or {}).get('attachments') or []) if x.get('name') and not x.get('deleted')]
 
@@ -93,7 +102,17 @@ def cases(now):
     def unknown(r):
         if not re.search(r'找不到|沒有|未確認|不在',r['text']):return '沒有說找不到這門課'
     result.append(dict(name='不存在的課',send=fake+'有什麼作業',expect='text',check=unknown))
-    result.append(dict(name='近況清單',send='最近有什麼事',expect='text',check=mentions('📚')))
+    # The brief is sent as a to-do card image when one can be rendered, otherwise as a 📚 text list.
+    def brief_sent(r):
+        if '📚' not in r['text'] and not r['documents']:return '沒有待辦卡片也沒有 📚 清單'
+    result.append(dict(name='近況清單',send='最近有什麼事',expect='text',check=brief_sent))
+    # 12/12: "企業資源規劃NEO的密碼" got "use Vault" although the course handout states the default password.
+    handout=course_password()
+    if handout:
+        def from_handout(r):
+            if 'Vault' in r['text'] or 'vault' in r['text']:return '叫本人用 Vault，沒去查講義'
+            if handout[1] not in r['text']:return '沒說出講義寫的預設密碼'
+        result.append(dict(name='課程系統預設密碼',send=handout[0]+'NEO的密碼',expect='text',check=from_handout))
     if PHOTO.exists():
         def sees(r):
             if DENIAL.search(r['text']):return '說看不到圖片'
@@ -121,6 +140,11 @@ def tools_used(since):
     return names
 
 
+def tool_missing(since):
+    db=sqlite3.connect(CHAT)
+    return db.execute("select 1 from messages where role='tool' and timestamp>=? and content like '%is not available in this session%'",(since,)).fetchone() is not None
+
+
 async def ask(client,case):
     started=time.time()
     sent=await (client.send_file(BOT,case['photo'],caption=case['send']) if case.get('photo') else client.send_message(BOT,case['send']))
@@ -142,9 +166,9 @@ async def ask(client,case):
     seconds=round((first_useful.date.timestamp() if first_useful else time.time())-sent.date.timestamp())
     return dict(sent=dict(text=case['send'],date=sent.date.astimezone().strftime('%H:%M:%S')),started=sent.date.timestamp(),
         seconds=seconds,text='\n'.join(m.raw_text for m in replies if m.raw_text),
-        documents=[dict(name=m.file.name,size=m.file.size) for m in replies if m.file],
+        documents=[dict(name=m.file.name or '圖片',size=m.file.size) for m in replies if m.file],
         messages=[dict(out=False,date=m.date.astimezone().strftime('%H:%M:%S'),text=m.raw_text or '',
-            file=(m.file.name+'（'+str(round(m.file.size/1024))+' KB）') if m.file else None) for m in replies])
+            file=((m.file.name or '圖片')+'（'+str(round(m.file.size/1024))+' KB）') if m.file else None) for m in replies])
 
 
 def judge(case,reply):
@@ -154,6 +178,8 @@ def judge(case,reply):
     if reply['seconds']>limit(case):problems.append('太慢：'+str(reply['seconds'])+' 秒（上限 '+str(limit(case))+'）')
     if HANDOFF.search(reply['text']):problems.append('說要轉派或稍後再給，而不是直接回答')
     bad=[t for t in tools_used(reply['started']) if t not in ALLOWED_TOOLS]
+    # 12/12: the tool was silently missing from the session for a day; the bot then answered without it.
+    if tool_missing(reply['started']):problems.append('academic_workflow 沒有載入（is not available in this session）')
     if bad:problems.append('用了不該用的工具：'+'、'.join(sorted(set(bad))))
     if case['expect']=='document':
         names=case.get('any_of') or [case['file']['name']]

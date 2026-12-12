@@ -123,6 +123,26 @@ class AttachmentIndexTests(unittest.TestCase):
         attachment_index.index_pending_attachments(cfg, wf, now='2026-12-07T11:05:00+08:00', download_run=fail_dl)
         self.assertEqual(len(calls), 2)
 
+    def test_snippet_prefers_window_with_all_terms(self):
+        # 12/12: "NEO 的密碼" showed page 1 (first "NEO"); the default password was pages later.
+        text = '雲端NEO ERP 介紹。' + '無關內容。' * 200 + '以所註冊的帳號登入NEO系統(密碼為abc123，除非已經改過)'
+        snip = attachment_index.search_snippet(text, ['neo', '密碼'], max_chars=120)
+        self.assertIn('密碼為abc123', snip)
+        self.assertNotIn('雲端NEO ERP 介紹', snip)
+
+    def test_course_supplied_password_goes_to_course_search_not_vault(self):
+        # 12/12: "企業資源規劃NEO的密碼" was answered with "use Vault" although the handout had it.
+        self.assertIn('不要叫本人用 Vault', plugin.COURSE_RULE)
+        self.assertIn('action=course', plugin.COURSE_RULE)
+        wf = AcademicWorkflow(fixture_root())
+        self.assertTrue(plugin.academic_question(wf, 'NEO的密碼是什麼'))
+
+    def test_tools_use_their_own_toolset_not_core_skills(self):
+        # Commander's Telegram toolsets leave the core 'skills' set off, which hid academic_workflow.
+        source = Path(plugin.__file__).read_text(encoding='utf-8')
+        self.assertNotIn("toolset='skills'", source)
+        self.assertEqual(plugin.TOOLSET, 'academic')
+
     def test_course_rule_keeps_anti_false_unconfirmed_guard(self):
         self.assertIn('不可只看最新 3 篇沒寫就說未確認', plugin.COURSE_RULE)
         self.assertIn('本地已索引的附件內容', plugin.COURSE_RULE)
