@@ -12,7 +12,7 @@ from academic import load,status,submit
 from native import NativeTasks
 
 
-ACADEMIC_TOPIC=r'學業|作業|考試|複習|讀書|課|教室|考場|公告|老師|待辦|最近有什麼|有什麼事|重要的事|期限|截止|題目|講義|附件|考卷|截圖|放假|停課|補假|行事曆|校曆|校慶|課表|連假|彈性週|HW|hw|Quiz|quiz|繳交|上傳|草稿|成績單|歷年成績|數位成績單|學期成績|排名|在學證明|註冊|請假|假單|病假|事假|公假|喪假|生理假|缺曠|通識|開課|帳號|密碼|登入'
+ACADEMIC_TOPIC=r'學業|作業|考試|複習|讀書|課|教室|考場|公告|老師|待辦|最近有什麼|有什麼事|重要的事|期限|截止|題目|講義|附件|考卷|截圖|放假|停課|補假|行事曆|校曆|校慶|課表|連假|彈性週|HW|hw|Quiz|quiz|繳交|上傳|草稿|成績單|歷年成績|數位成績單|學期成績|排名|在學證明|註冊|請假|假單|病假|事假|公假|喪假|生理假|缺曠|通識|開課'
 # "傳相對論 HW#3 的題目給我" matched none of these, so the bot never heard of action=attachment; a
 # course name alone is also an academic question.
 
@@ -73,12 +73,21 @@ PREFETCH_CHARS=3500
 
 
 def mentioned_courses(workflow,text):
+    """Course names in the message, longest first; a name inside a longer matched name
+    (會計學 inside 會計學實習) does not count on its own."""
     import brief
     low=(text or '').lower()
-    found=[]
-    for name in sorted({x.get('course') for x in workflow.inbox_items() if x.get('course')}):
+    names=sorted({x.get('course') for x in workflow.inbox_items() if x.get('course')},key=lambda n:-len(brief.bare(n)))
+    found=[];taken=[]
+    for name in names:
         short=brief.bare(name)
-        if len(short)>=2 and short in low and name not in found:found.append(name)
+        if len(short)<2:continue
+        start=low.find(short)
+        while start!=-1:
+            span=(start,start+len(short))
+            if not any(a<=span[0] and span[1]<=b for a,b in taken):
+                found.append(name);taken.append(span);break
+            start=low.find(short,start+1)
     return found
 
 
@@ -89,7 +98,7 @@ def course_prefetch(workflow,text):
     out=''
     for name in courses[:2]:
         query=(text or '')
-        for other in courses:query=re.sub(re.escape(brief.bare(other)),' ',query,flags=re.I)
+        for other in sorted(courses,key=lambda n:-len(brief.bare(n))):query=re.sub(re.escape(brief.bare(other)),' ',query,flags=re.I)
         query=re.sub(r'\s+',' ',query).strip()
         try:found=brief.course(workflow,name,query=query)
         except Exception as exc:

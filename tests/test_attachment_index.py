@@ -135,13 +135,23 @@ class AttachmentIndexTests(unittest.TestCase):
         self.assertIn('不要叫本人用 Vault', plugin.COURSE_RULE)
         self.assertIn('action=course', plugin.COURSE_RULE)
         wf = AcademicWorkflow(fixture_root())
-        self.assertTrue(plugin.academic_question(wf, 'NEO的密碼是什麼'))
+        # A private account question is not a course question (Antigravity review, 12/12).
+        self.assertFalse(plugin.academic_question(wf, '我的銀行帳號密碼'))
+
+    def test_longer_course_name_wins_over_the_one_inside_it(self):
+        wf = types.SimpleNamespace(inbox_items=lambda: [dict(course='會計學'), dict(course='會計學實習')])
+        self.assertEqual(plugin.mentioned_courses(wf, '會計學實習的密碼'), ['會計學實習'])
+        self.assertEqual(plugin.mentioned_courses(wf, '會計學和會計學實習'), ['會計學實習', '會計學'])
 
     def test_tools_use_their_own_toolset_not_core_skills(self):
         # Commander's Telegram toolsets leave the core 'skills' set off, which hid academic_workflow.
-        source = Path(plugin.__file__).read_text(encoding='utf-8')
-        self.assertNotIn("toolset='skills'", source)
-        self.assertEqual(plugin.TOOLSET, 'academic')
+        from unittest.mock import patch
+        registered = {}
+        ctx = types.SimpleNamespace(register_tool=lambda **kw: registered.__setitem__(kw['name'], kw.get('toolset')),
+                                    register_hook=lambda *a, **k: None)
+        with patch.object(plugin, 'load', return_value=({}, AcademicWorkflow(fixture_root()))):
+            plugin.register(ctx)
+        self.assertEqual(registered, {'academic_workflow': 'academic', 'view_image': 'academic'})
 
     def test_course_rule_keeps_anti_false_unconfirmed_guard(self):
         self.assertIn('不可只看最新 3 篇沒寫就說未確認', plugin.COURSE_RULE)
