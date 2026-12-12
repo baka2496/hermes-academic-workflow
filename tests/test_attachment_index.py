@@ -142,6 +142,28 @@ class AttachmentIndexTests(unittest.TestCase):
         wf = types.SimpleNamespace(inbox_items=lambda: [dict(course='會計學'), dict(course='會計學實習')])
         self.assertEqual(plugin.mentioned_courses(wf, '會計學實習的密碼'), ['會計學實習'])
         self.assertEqual(plugin.mentioned_courses(wf, '會計學和會計學實習'), ['會計學實習', '會計學'])
+        # Second review: a longer name mentioned twice must cover the shorter one both times.
+        self.assertEqual(plugin.mentioned_courses(wf, '會計學實習的作業和會計學實習的密碼'), ['會計學實習'])
+        # Same-length names come out in a fixed order.
+        wf2 = types.SimpleNamespace(inbox_items=lambda: [dict(course='乙課程'), dict(course='甲課程')])
+        self.assertEqual(plugin.mentioned_courses(wf2, '甲課程乙課程'), ['乙課程', '甲課程'])
+
+    def test_system_password_without_course_name_finds_the_course(self):
+        root = fixture_root()
+        wf = AcademicWorkflow(root)
+        wf.ingest('tronclass', 'announcement', [
+            dict(id='n1', kind='announcement', course='企業資源規劃', title='NEO操作手冊', description='登入 NEO ERP 體驗環境',
+                 published_at='2026-09-03T10:00:00+08:00', closed=False)], complete=True)
+        self.assertTrue(plugin.academic_question(wf, 'NEO的密碼是什麼'))
+        self.assertEqual(plugin.system_courses(wf, 'NEO的密碼是什麼'), ['企業資源規劃'])
+        self.assertIn('企業資源規劃', plugin.course_prefetch(wf, 'NEO的密碼是什麼'))
+        self.assertTrue(plugin.academic_question(wf, '企業資源規劃的密碼'))
+        self.assertFalse(plugin.academic_question(wf, '我的銀行帳號密碼'))
+        # A course that merely mentions Gmail does not make "Gmail 密碼" a course question.
+        wf.ingest('tronclass', 'announcement', [
+            dict(id='g1', kind='announcement', course='半導體', title='繳交方式', description='作業請寄到助教 Gmail，期限前寄出即可，逾期不收，謝謝大家配合本學期的課程安排與規定',
+                 published_at='2026-09-04T10:00:00+08:00', closed=False)], complete=False)
+        self.assertEqual(plugin.system_courses(wf, 'Gmail 密碼忘了'), [])
 
     def test_tools_use_their_own_toolset_not_core_skills(self):
         # Commander's Telegram toolsets leave the core 'skills' set off, which hid academic_workflow.

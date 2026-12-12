@@ -113,6 +113,7 @@ def cases(now):
             if 'Vault' in r['text'] or 'vault' in r['text']:return '叫本人用 Vault，沒去查講義'
             if handout[1] not in r['text']:return '沒說出講義寫的預設密碼'
         result.append(dict(name='課程系統預設密碼',send=handout[0]+'NEO的密碼',expect='text',check=from_handout))
+        result.append(dict(name='沒打課名問系統密碼',send='NEO的密碼是什麼',expect='text',check=from_handout))
     if PHOTO.exists():
         def sees(r):
             if DENIAL.search(r['text']):return '說看不到圖片'

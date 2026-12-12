@@ -21,7 +21,8 @@ def academic_question(workflow,text):
     if re.search(ACADEMIC_TOPIC,text):return True
     import brief
     names={brief.bare(x.get('course')) for x in workflow.inbox_items() if x.get('course')}
-    return any(len(n)>=2 and n in text.lower() for n in names)
+    if any(len(n)>=2 and n in text.lower() for n in names):return True
+    return bool(system_courses(workflow,text))
 # "體育課在哪裡上課" matched none of the old words, so the bot searched files and logs for 3.5 minutes
 # although the announcement was already stored; action=course answers it from local data.
 COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、成績比例／評分標準／考試方式、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名、text=問題關鍵字，'
@@ -74,10 +75,10 @@ PREFETCH_CHARS=3500
 
 def mentioned_courses(workflow,text):
     """Course names in the message, longest first; a name inside a longer matched name
-    (會計學 inside 會計學實習) does not count on its own."""
+    (會計學 inside 會計學實習, at any of its occurrences) does not count on its own."""
     import brief
     low=(text or '').lower()
-    names=sorted({x.get('course') for x in workflow.inbox_items() if x.get('course')},key=lambda n:-len(brief.bare(n)))
+    names=sorted({x.get('course') for x in workflow.inbox_items() if x.get('course')},key=lambda n:(-len(brief.bare(n)),n))
     found=[];taken=[]
     for name in names:
         short=brief.bare(name)
@@ -86,14 +87,44 @@ def mentioned_courses(workflow,text):
         while start!=-1:
             span=(start,start+len(short))
             if not any(a<=span[0] and span[1]<=b for a,b in taken):
-                found.append(name);taken.append(span);break
+                if name not in found:found.append(name)
+                taken.append(span)
             start=low.find(short,start+1)
     return found
 
 
+# "NEO 的密碼" without a course name: a course system (NEO, ERP, Matlab…) is named instead. Only a
+# Latin word in a question about an account/password/login counts, and only when a course's announcements
+# or indexed handouts describe logging in to it, so "銀行帳號密碼" or "Gmail 密碼" never pull in course data.
+LOGIN_WORDS=re.compile(r'帳號|密碼|登入|password|login',re.I)
+
+
+def system_courses(workflow,text):
+    if not LOGIN_WORDS.search(text or ''):return []
+    words={w.lower() for w in re.findall(r'[A-Za-z][A-Za-z0-9+#.-]{1,}',text or '') if not LOGIN_WORDS.fullmatch(w)}
+    if not words:return []
+    # The course material must explain logging in to that system: the word within 80 characters of
+    # 帳號/密碼/登入 (a handout that merely mentions Gmail or TronClass is not enough).
+    near=[re.compile(r'(?<![a-z0-9])'+re.escape(w)+r'(?![a-z0-9]).{0,80}?(帳號|密碼|登入|password|login)|(帳號|密碼|登入|password|login).{0,80}?(?<![a-z0-9])'+re.escape(w)+r'(?![a-z0-9])',re.I|re.S) for w in words]
+    def mentions(blob):return any(r.search(blob) for r in near)
+    hits={}
+    for item in workflow.inbox_items():
+        course=item.get('course')
+        if not course:continue
+        blob=((item.get('title') or '')+' '+(item.get('description') or '')).lower()
+        if mentions(blob):hits[course]=1
+    if hasattr(workflow,'course_attachment_texts'):
+        for course in sorted({x.get('course') for x in workflow.inbox_items() if x.get('course')}):
+            if course in hits:continue
+            for rec in workflow.course_attachment_texts(course):
+                blob=((rec.get('filename') or '')+' '+(rec.get('content') or '')).lower()
+                if mentions(blob):hits[course]=1;break
+    return sorted(hits)
+
+
 def course_prefetch(workflow,text):
     import brief
-    courses=mentioned_courses(workflow,text)
+    courses=mentioned_courses(workflow,text) or system_courses(workflow,text)
     if not courses:return ''
     out=''
     for name in courses[:2]:
