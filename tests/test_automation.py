@@ -1025,6 +1025,21 @@ class StaleGatewayTests(unittest.TestCase):
             publisher.spawn_gateway_restart({'hermes_root':str(fixture_root())})
         self.assertEqual(seen['args'][1:],['gateway','restart']);self.assertNotIn('HERMES_PROFILE',seen['env'])
 
+    def test_restart_from_cron_targets_the_hermes_root_not_the_profile(self):
+        # 12/09–12/14: cron sets HERMES_HOME to profiles/commander, so every automatic restart only
+        # stopped commander's Telegram adapter and the old Hermes kept running.
+        import publisher,os
+        root=fixture_root();seen={}
+        class Popen:
+            def __init__(self,args,**kw):seen.update(env=kw['env'],cwd=kw['cwd'])
+        profile=str(Path(root)/'profiles'/'commander')
+        with patch.dict(os.environ,{'HERMES_HOME':profile}),patch('subprocess.Popen',Popen):
+            publisher.spawn_gateway_restart({'hermes_root':str(root)})
+        self.assertEqual(Path(seen['env']['HERMES_HOME']),Path(root));self.assertEqual(Path(seen['cwd']),Path(root))
+        with patch.dict(os.environ,{'HERMES_HOME':profile}),patch('subprocess.Popen',Popen):
+            publisher.spawn_gateway_restart({'hermes_root':profile})
+        self.assertEqual(Path(seen['env']['HERMES_HOME']),Path(root))
+
     def test_stale_gateway_alerts_after_ten_minutes_when_auto_restart_is_off(self):
         workflow=AcademicWorkflow(fixture_root());config={'daily_hour':8,'auto_restart_gateway':False}
         self.assertEqual(prepare_health(workflow,config,now='2026-11-18T17:00:00+08:00',gateways=['old'])['state'],'unchanged')
