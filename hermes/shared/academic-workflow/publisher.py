@@ -426,14 +426,24 @@ RESTART_GAP=timedelta(minutes=10)
 
 def spawn_gateway_restart(config):
     """Start "hermes gateway restart" in its own process so it outlives the gateway it stops.
-    No -p and no HERMES_PROFILE: a commander-only restart keeps the old program loaded."""
+    No -p and no HERMES_PROFILE: a commander-only restart keeps the old program loaded.
+    12/09, 12/12, 12/14: all three automatic tries failed after each Store update. Cron runs this with
+    HERMES_HOME=<root>/profiles/commander, so "gateway restart" only stopped commander's Telegram adapter
+    ("Profile 'commander' unserved") and the multiplexer kept running the old payload. HERMES_HOME must
+    be the Hermes root."""
     import os,shutil,subprocess
-    env={k:v for k,v in os.environ.items() if k.upper() not in {'HERMES_PROFILE','HERMES_KANBAN_TASK'}}
+    env={k:v for k,v in os.environ.items() if k.upper() not in {'HERMES_PROFILE','HERMES_KANBAN_TASK','HERMES_HOME'}}
+    configured=config.get('hermes_root') or os.environ.get('HERMES_HOME')
+    root=Path(configured) if configured else Path('.')
+    # A profile folder (…/profiles/<name>) is never the root, even if hermes_root were set to one.
+    if root.parent.name=='profiles':root=root.parent.parent
+    # Nothing configured: let hermes find its default home instead of pointing it at the cwd.
+    if configured:env['HERMES_HOME']=str(root)
     binary=shutil.which('hermes') or str(Path(os.environ.get('LOCALAPPDATA',''))/'Microsoft/WindowsApps/hermes.exe')
     # Not DETACHED_PROCESS: Windows then ignores CREATE_NO_WINDOW and a console window can flash on
     # the owner's desktop. A Windows child keeps running after its parent exits anyway.
     flags=sum(getattr(subprocess,name,0) for name in ('CREATE_NEW_PROCESS_GROUP','CREATE_NO_WINDOW'))
-    subprocess.Popen([binary,'gateway','restart'],env=env,cwd=str(config.get('hermes_root') or '.'),creationflags=flags,
+    subprocess.Popen([binary,'gateway','restart'],env=env,cwd=str(root),creationflags=flags,
         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True)
 
 
