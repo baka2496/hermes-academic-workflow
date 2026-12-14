@@ -1039,6 +1039,10 @@ class StaleGatewayTests(unittest.TestCase):
         with patch.dict(os.environ,{'HERMES_HOME':profile}),patch('subprocess.Popen',Popen):
             publisher.spawn_gateway_restart({'hermes_root':profile})
         self.assertEqual(Path(seen['env']['HERMES_HOME']),Path(root))
+        env={k:v for k,v in os.environ.items() if k!='HERMES_HOME'}
+        with patch.dict(os.environ,env,clear=True),patch('subprocess.Popen',Popen):
+            publisher.spawn_gateway_restart({})
+        self.assertNotIn('HERMES_HOME',seen['env'])
 
     def test_stale_gateway_alerts_after_ten_minutes_when_auto_restart_is_off(self):
         workflow=AcademicWorkflow(fixture_root());config={'daily_hour':8,'auto_restart_gateway':False}

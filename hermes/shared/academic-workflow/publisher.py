@@ -433,10 +433,12 @@ def spawn_gateway_restart(config):
     be the Hermes root."""
     import os,shutil,subprocess
     env={k:v for k,v in os.environ.items() if k.upper() not in {'HERMES_PROFILE','HERMES_KANBAN_TASK','HERMES_HOME'}}
-    root=Path(config.get('hermes_root') or os.environ.get('HERMES_HOME') or '.')
+    configured=config.get('hermes_root') or os.environ.get('HERMES_HOME')
+    root=Path(configured) if configured else Path('.')
     # A profile folder (…/profiles/<name>) is never the root, even if hermes_root were set to one.
     if root.parent.name=='profiles':root=root.parent.parent
-    env['HERMES_HOME']=str(root)
+    # Nothing configured: let hermes find its default home instead of pointing it at the cwd.
+    if configured:env['HERMES_HOME']=str(root)
     binary=shutil.which('hermes') or str(Path(os.environ.get('LOCALAPPDATA',''))/'Microsoft/WindowsApps/hermes.exe')
     # Not DETACHED_PROCESS: Windows then ignores CREATE_NO_WINDOW and a console window can flash on
     # the owner's desktop. A Windows child keeps running after its parent exits anyway.
