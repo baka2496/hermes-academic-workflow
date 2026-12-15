@@ -329,7 +329,10 @@ def register(ctx):
         current=current_worker_task()
         if tool_name not in {'kanban_complete','kanban_request_review','kanban_create'} or not current:return None
         if tool_name!='kanban_create' and (args.get('task_id') or current)!=current:return None
-        task=NativeTasks(config).get(current)
+        # Fail open: this lookup only redirects our own academic cards. 12/15 a Hermes update broke it
+        # and the crash blocked every specialist's kanban_complete, so finished work never reached the owner.
+        try:task=NativeTasks(config).get(current)
+        except Exception:return None
         if task and task['created_by']=='academic-workflow':
             if tool_name in {'kanban_complete','kanban_request_review','kanban_create'}:
                 return {'action':'block','message':'本學業卡使用 manifest 交接：完成實際產物後呼叫 academic_workflow(action="submit",task_id=本卡ID)，由協調器驗證；不另建卡或重複覆核。'}

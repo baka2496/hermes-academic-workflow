@@ -501,6 +501,33 @@ class ScheduledDeliveryTests(unittest.TestCase):
                 with native.commander_scope(config):pass
             self.assertEqual(bound,['delegated'])
 
+    def test_commander_scope_finds_the_helper_after_hermes_moved_it(self):
+        # 12/15: Hermes 8340 moved delegated_profile_scope to agent.subagents.routes; the old import
+        # crashed every specialist's kanban_complete and the owner never heard the card was done.
+        import native,types,contextlib
+        bound=[]
+        constants=types.ModuleType('hermes_constants')
+        constants.get_hermes_home=lambda:Path('C:/h/profiles/tronclass');constants.hermes_home_key=lambda p:Path(p).as_posix().lower()
+        routes=types.ModuleType('agent.subagents.routes')
+        routes.delegated_profile_scope=lambda h:(bound.append(Path(h).name),contextlib.nullcontext())[1]
+        modules={'hermes_constants':constants,'agent':types.ModuleType('agent'),'agent.subagents':types.ModuleType('agent.subagents'),
+            'agent.subagents.routes':routes,'tools':types.ModuleType('tools'),'tools.delegate_tool_routes':None}
+        with patch.object(native,'bootstrap',lambda c:None),patch.dict(sys.modules,modules):
+            with native.commander_scope({'hermes_root':'C:/h'}):pass
+        self.assertEqual(bound,['commander'])
+
+    def test_a_broken_card_lookup_never_blocks_kanban_complete(self):
+        import plugin
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),'register_tool':lambda s,**k:None})()
+        with patch.object(plugin,'load',return_value=({},AcademicWorkflow(fixture_root()))):plugin.register(ctx)
+        hook=ctx.hooks['pre_tool_call']
+        class Broken:
+            def __init__(self,config):pass
+            def get(self,task_id):raise ModuleNotFoundError("No module named 'tools.delegate_tool_routes'")
+        with patch.object(plugin,'current_worker_task',return_value='t_1'),patch.object(plugin,'NativeTasks',Broken):
+            for tool in ('kanban_complete','kanban_request_review','kanban_create'):
+                self.assertIsNone(hook(tool_name=tool,args={'task_id':'t_1'}))
+
 
 class StatusQuestionTests(unittest.TestCase):
     def test_status_questions_are_answered_from_the_complete_brief(self):
