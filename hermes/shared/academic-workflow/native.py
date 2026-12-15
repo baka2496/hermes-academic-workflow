@@ -108,8 +108,9 @@ def delegated_profile_scope(home):
     # failed import made our pre_tool_call crash every kanban_complete, so finished specialist cards
     # ended "blocked" and the owner never got the result. Try every known home, newest first.
     for module in ('agent.subagents.routes','tools.delegate_tool_routes'):
-        try:return importlib.import_module(module).delegated_profile_scope(home)
+        try:scope=importlib.import_module(module).delegated_profile_scope
         except (ImportError,AttributeError):continue
+        return scope(home)
     raise ImportError('delegated_profile_scope not found in this Hermes version')
 
 

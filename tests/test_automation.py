@@ -525,8 +525,18 @@ class ScheduledDeliveryTests(unittest.TestCase):
             def __init__(self,config):pass
             def get(self,task_id):raise ModuleNotFoundError("No module named 'tools.delegate_tool_routes'")
         with patch.object(plugin,'current_worker_task',return_value='t_1'),patch.object(plugin,'NativeTasks',Broken):
-            for tool in ('kanban_complete','kanban_request_review','kanban_create'):
-                self.assertIsNone(hook(tool_name=tool,args={'task_id':'t_1'}))
+            with self.assertLogs(plugin._LOG,'WARNING') as logs:
+                for tool in ('kanban_complete','kanban_request_review','kanban_create'):
+                    self.assertIsNone(hook(tool_name=tool,args={'task_id':'t_1'}))
+        self.assertIn('ModuleNotFoundError',logs.output[0]) # fail open, but leave a trace
+
+    def test_an_error_inside_the_scope_is_not_reported_as_a_missing_helper(self):
+        import native,types
+        routes=types.ModuleType('agent.subagents.routes')
+        def broken(home):raise AttributeError('inner bug')
+        routes.delegated_profile_scope=broken
+        with patch.dict(sys.modules,{'agent':types.ModuleType('agent'),'agent.subagents':types.ModuleType('agent.subagents'),'agent.subagents.routes':routes}):
+            with self.assertRaisesRegex(AttributeError,'inner bug'):native.delegated_profile_scope('C:/h')
 
 
 class StatusQuestionTests(unittest.TestCase):

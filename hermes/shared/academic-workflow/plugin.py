@@ -1,6 +1,7 @@
 """Native tool bridge to the single academic journal."""
 from pathlib import Path
 import json
+import logging
 import re
 import os
 import time
@@ -9,6 +10,7 @@ from threading import RLock
 from importlib import import_module
 from workflow import digest
 from academic import load,status,submit
+_LOG=logging.getLogger(__name__)
 from native import NativeTasks
 
 
@@ -332,7 +334,9 @@ def register(ctx):
         # Fail open: this lookup only redirects our own academic cards. 12/15 a Hermes update broke it
         # and the crash blocked every specialist's kanban_complete, so finished work never reached the owner.
         try:task=NativeTasks(config).get(current)
-        except Exception:return None
+        except Exception as exc:
+            _LOG.warning('academic card guard skipped for %s: %s: %s',current,type(exc).__name__,exc)
+            return None
         if task and task['created_by']=='academic-workflow':
             if tool_name in {'kanban_complete','kanban_request_review','kanban_create'}:
                 return {'action':'block','message':'本學業卡使用 manifest 交接：完成實際產物後呼叫 academic_workflow(action="submit",task_id=本卡ID)，由協調器驗證；不另建卡或重複覆核。'}
