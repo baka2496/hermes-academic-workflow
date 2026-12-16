@@ -19,7 +19,6 @@ IMAGE_EXT={'.png','.jpg','.jpeg','.webp','.gif','.bmp','.heic'}
 # since then "[Image attached at: C:\...\img_x.jpg]". Missing the new form meant no photo was looked at automatically
 # for two weeks; 12/16 the bot never opened a photo of three names and told the owner the handwriting was unclear.
 IMAGE_NOTE=re.compile(r'(?:image_url|Image attached at):\s*([A-Za-z]:[\\/][^\s~\]]+\.(?:png|jpe?g|webp|gif|bmp|heic))',re.I)
-SENT_IMAGE='[The user sent an image'
 # Fast vision model; if AGY renames models in a future update, look() retries once without --model.
 VISION_MODEL='Gemini 4 Carbon (Low)'
 

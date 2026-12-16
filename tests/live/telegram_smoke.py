@@ -61,25 +61,30 @@ def roster_photo():
     names live in the public repo. 12/16: a photo of three names got "字跡不清楚" without the bot ever opening
     it, and "查過班級成員" without any way to read that page."""
     config=json.loads((HERMES/'shared/academic-workflow/config.json').read_text(encoding='utf-8'))
+    seen=set()
     for item in source_items():
         found=re.match(r'^(?:homework|announcement|forum):(\d+):\d+$',str(item.get('id') or ''))
-        if not found or not item.get('course'):continue
+        if not found or not item.get('course') or found.group(1) in seen:continue
+        seen.add(found.group(1))
         repo=Path(config['tronclass_repo'])
         done=subprocess.run([str(repo/'.venv/Scripts/fjumcp.exe'),'people','list',found.group(1),'--json'],capture_output=True,
             timeout=60,cwd=str(repo),env={**__import__('os').environ,'PYTHONIOENCODING':'utf-8'})
-        try:people=[p for p in json.loads(done.stdout) if 'student' in (p.get('roles') or []) and p.get('user_no') and len(p.get('name',''))>=2]
-        except ValueError:continue
+        try:data=json.loads(done.stdout) if done.returncode==0 else None
+        except ValueError:data=None
+        if not isinstance(data,list):continue
+        people=[p for p in data if isinstance(p,dict) and 'student' in (p.get('roles') or []) and p.get('user_no') and len(p.get('name',''))>=2]
         if len(people)<4:continue
         picked=[(p['name'],p['user_no']) for p in people[1:4:2]]
         chrome=next((c for c in CHROME if Path(c).exists()),None)
         if not chrome:return None
         folder=HERMES/'shared/academic-state/fixtures';folder.mkdir(parents=True,exist_ok=True)
         page=folder/'roster-names.html';png=folder/'roster-names.png'
+        png.unlink(missing_ok=True) # never test new names against an old picture
         page.write_text('<meta charset="utf-8"><body style="margin:0;background:#fffdf5;font:64px \'Microsoft JhengHei\';padding:40px">'
             +''.join('<div style="margin:20px 0">'+html.escape(n)+'</div>' for n,_ in picked)+'</body>',encoding='utf-8')
-        subprocess.run([chrome,'--headless','--disable-gpu','--hide-scrollbars','--window-size=600,400','--screenshot='+str(png),
+        shot=subprocess.run([chrome,'--headless','--disable-gpu','--hide-scrollbars','--window-size=600,400','--screenshot='+str(png),
             page.resolve().as_uri()],capture_output=True,timeout=60)
-        return (item['course'],picked,png) if png.exists() else None
+        return (item['course'],picked,png) if shot.returncode==0 and png.exists() else None
     return None
 
 

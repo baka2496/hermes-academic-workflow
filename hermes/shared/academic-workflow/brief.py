@@ -860,9 +860,12 @@ def members(config,workflow,name,names='',*,run=None,now=None):
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
     try:
         done=run([str(cli),'people','list',cid,'--json'])
+        if getattr(done,'returncode',0):raise RuntimeError('exit '+str(done.returncode))
         out=done.stdout.decode('utf-8','replace') if isinstance(done.stdout,bytes) else str(done.stdout or '')
         data=json.loads(out)
-        roster=data if isinstance(data,list) else data.get('items',[])
+        roster=data if isinstance(data,list) else data.get('items') if isinstance(data,dict) else None
+        # An error object or an empty roster must never read as "not in this course".
+        if not isinstance(roster,list) or not roster or not all(isinstance(p,dict) for p in roster):raise ValueError('no roster')
     except Exception as exc:
         return dict(error='members_failed',text='❌ 讀不到「'+primary+'」的班級成員（'+type(exc).__name__+'，TronClass 登入可能過期）。',people=[])
     role_label={'student':'學生','instructor':'老師','instructor_assistant':'助教'}

@@ -668,11 +668,19 @@ class CourseQuestionTests(unittest.TestCase):
         failed=brief.members(config,workflow,'企業資源規劃','陳大文',run=lambda a:type('D',(),{'stdout':b'not json'})())
         self.assertEqual(failed['error'],'members_failed');self.assertIn('讀不到',failed['text'])
         self.assertEqual(brief.members(config,workflow,'不存在的課',run=run)['error'],'course_not_found')
+        # A failed or error-shaped answer must say "讀不到", never "不在這門課的成員名單裡".
+        for bad in (type('D',(),{'returncode':1,'stdout':b'[]'})(),type('D',(),{'returncode':0,'stdout':b'{"error":"401"}'})(),
+                    type('D',(),{'returncode':0,'stdout':b'[]'})()):
+            result=brief.members(config,workflow,'企業資源規劃','陳大文',run=lambda a,bad=bad:bad)
+            self.assertEqual(result['error'],'members_failed');self.assertNotIn('不在這門課',result['text'])
         tools={}
         ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
             'register_tool':lambda s,**k:tools.__setitem__(k['name'],k)})()
         with patch.object(plugin,'load',return_value=({},workflow)):plugin.register(ctx)
         self.assertIn('members',tools['academic_workflow']['schema']['parameters']['properties']['action']['enum'])
+        self.assertIn('members',tools['academic_workflow']['schema']['parameters']['properties']['text']['description'])
+        with patch.object(brief,'members',lambda c,w,key,names:{'text':key+'|'+names}):
+            self.assertEqual(json.loads(tools['academic_workflow']['handler']({'action':'members','key':'企業資源規劃','text':'陳大文'}))['text'],'企業資源規劃|陳大文')
         self.assertIn('action=members',plugin.COURSE_RULE)
         self.assertTrue(plugin.academic_question(workflow,'幫我找一下他們的學號'))
 
@@ -1249,6 +1257,14 @@ class PhotoTests(unittest.TestCase):
         note='幫我找一下他們的學號\n\n[Image attached at: '+str(self.photo)+']\n[screenshot]'
         self.assertEqual(vision.image_paths(note),[str(self.photo)])
         self.assertIn('看不清楚',vision.VISION_RULE)
+        # Through the real plugin hook, not just the regex.
+        import plugin
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),'register_tool':lambda s,**k:None})()
+        with patch.object(plugin,'load',return_value=({},AcademicWorkflow(self.root))):plugin.register(ctx)
+        seen=[]
+        with patch.object(vision.Looker,'context',lambda s,paths,q='',wait=0:seen.append(paths) or '看圖內容\n'):
+            context=ctx.hooks['pre_llm_call'](session_id='s',turn_id='t',platform='telegram',user_message=note)['context']
+        self.assertEqual(seen,[[str(self.photo)]]);self.assertIn('看圖內容',context)
 
     def test_only_cached_images_can_be_opened(self):
         import vision

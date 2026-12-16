@@ -357,7 +357,7 @@ def register(ctx):
             'action':{'type':'string','enum':['brief','course','calendar','attachment','read_attachment','screenshot','members','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
             'key':{'type':'string','description':'course/attachment/read_attachment/screenshot/members/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},
             'files':{'type':'array','items':{'type':'string'},'description':'draft/leave_draft/mail_draft：要附加的本機檔案路徑'},
-            'text':{'type':'string','description':'capture：原文；attachment/read_attachment/screenshot：作業、公告、附件或頁面名稱；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
+            'text':{'type':'string','description':'members：要找的姓名（多個用空白或頓號分開，留空列全班）；capture：原文；attachment/read_attachment/screenshot：作業、公告、附件或頁面名稱；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
             'query':{'type':'string','description':'read_attachment：要在 PDF／文件裡搜尋的關鍵字（如學號、姓名、序號）'},
             'to':{'type':'string','description':'mail_draft：收件人 Email 地址'},
             'subject':{'type':'string','description':'mail_draft：信件主旨'},
