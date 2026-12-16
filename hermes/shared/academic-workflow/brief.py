@@ -823,6 +823,73 @@ PAGE_ALIASES=[
 ]
 
 
+def course_id(items,course_name):
+    """TronClass numeric course id from any collected item of that course; '' when none carries it."""
+    for x in (i for i in items if i.get('course')==course_name):
+        raw_cid=str(x.get('course_id') or (x.get('source_ref') or {}).get('course_id') or '')
+        if raw_cid.isdigit():return raw_cid
+        coords=_item_coords(x)
+        if coords:return coords[1]
+    return ''
+
+
+NAME_SPLIT=re.compile(r'[\s,，、/／;；]+') # no 和／與: they appear inside names
+
+
+def _name_score(wanted,name):
+    """How well a (possibly misread handwritten) name matches a roster name: 3 exact, 2 one char off, 0 none."""
+    if wanted==name:return 3
+    if len(wanted)!=len(name) or len(name)<2:return 0
+    same=sum(a==b for a,b in zip(wanted,name))
+    return 2 if same>=len(name)-1 else 0
+
+
+def members(config,workflow,name,names='',*,run=None,now=None):
+    """Course roster (name, student number, department) from TronClass's member page.
+    12/16: asked for three classmates' student numbers "在班級成員", the bot had no way to read that page,
+    searched announcements again and said it had checked the member list. fjumcp reads it in ~3 seconds."""
+    import subprocess
+    found=course(workflow,name,now=now)
+    if not found['matched']:return dict(error='course_not_found',text=found['text'],people=[])
+    primary=found['matched'][0]
+    cid=course_id(workflow.inbox_items(),primary)
+    if not cid:return dict(error='course_id_not_found',text='找不到「'+primary+'」的 TronClass 課程代碼。',people=[])
+    repo=Path(config['tronclass_repo'])
+    cli=repo/'.venv/Scripts/fjumcp.exe'
+    run=run or (lambda args:subprocess.run(args,capture_output=True,timeout=60,cwd=str(repo),env=cli_env(),
+        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
+    try:
+        done=run([str(cli),'people','list',cid,'--json'])
+        out=done.stdout.decode('utf-8','replace') if isinstance(done.stdout,bytes) else str(done.stdout or '')
+        data=json.loads(out)
+        roster=data if isinstance(data,list) else data.get('items',[])
+    except Exception as exc:
+        return dict(error='members_failed',text='❌ 讀不到「'+primary+'」的班級成員（'+type(exc).__name__+'，TronClass 登入可能過期）。',people=[])
+    role_label={'student':'學生','instructor':'老師','instructor_assistant':'助教'}
+    def row(p):
+        roles=p.get('roles') or ([p['role']] if p.get('role') else [])
+        bits=[p.get('name',''),p.get('user_no') or '無學號',p.get('department',''),p.get('grade','')]
+        tag=next((role_label[r] for r in roles if r!='student' and r in role_label),'')
+        return ' '.join(b for b in bits if b)+('（'+tag+'）' if tag else '')
+    wanted=[w for w in NAME_SPLIT.split(names or '') if len(w)>=2]
+    lines=['👥 '+primary+' 班級成員（TronClass，'+str(len(roster))+' 人）']
+    people=[]
+    if wanted:
+        for w in wanted:
+            ranked=sorted(((_name_score(w,p.get('name','')),p) for p in roster),key=lambda x:-x[0])
+            exact=[p for sc,p in ranked if sc==3]
+            close=[p for sc,p in ranked if sc==2]
+            if exact:
+                lines+=['• '+row(p) for p in exact];people+=exact
+            elif close:
+                lines.append('• 「'+w+'」沒有完全相同的名字，最接近（差一個字，請本人確認）：')
+                lines+=['  '+row(p) for p in close[:3]];people+=close[:3]
+            else:lines.append('• 「'+w+'」不在這門課的成員名單裡')
+    else:
+        lines+=['• '+row(p) for p in roster];people=roster
+    return dict(text='\n'.join(lines),people=[{k:p.get(k) for k in ('name','user_no','department','grade','roles')} for p in people])
+
+
 def screenshot(config,workflow,name,title='',*,run=None,now=None):
     """Render a TronClass homework/announcement/forum card or live course page (grades/exams/materials/etc.) as PNG."""
     import subprocess
@@ -846,12 +913,7 @@ def screenshot(config,workflow,name,title='',*,run=None,now=None):
     use_page=bool(page_match and (explicit_page or not matched_items))
     if use_page:
         primary_course=found['matched'][0]
-        cid=''
-        for x in (i for i in course_items if i.get('course')==primary_course):
-            raw_cid=str(x.get('course_id') or (x.get('source_ref') or {}).get('course_id') or '')
-            if raw_cid.isdigit():cid=raw_cid;break
-            coords=_item_coords(x)
-            if coords:cid=coords[1];break
+        cid=course_id(course_items,primary_course)
         if not cid:return dict(error='item_not_found',text='找不到「'+(name or '')+'」的 TronClass 課程代碼。',files=[])
         kind,iid,item_course,item_title,item_key='page',page_match[0],primary_course,page_match[1],'tronclass|page:'+cid+':'+page_match[0]
         safe_id='page_'+cid+'_'+page_match[0]

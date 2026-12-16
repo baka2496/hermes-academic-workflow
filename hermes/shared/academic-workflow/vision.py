@@ -15,8 +15,10 @@ import subprocess
 import time
 
 IMAGE_EXT={'.png','.jpg','.jpeg','.webp','.gif','.bmp','.heic'}
-# The gateway's text-mode note: "[If you need a closer look, use vision_analyze with image_url: C:\...\img_x.jpg ~]"
-IMAGE_NOTE=re.compile(r'image_url:\s*([A-Za-z]:[\\/][^\s~\]]+\.(?:png|jpe?g|webp|gif|bmp|heic))',re.I)
+# The gateway's text-mode note. Until 12/02: "[If you need a closer look, use vision_analyze with image_url: C:\...\img_x.jpg ~]";
+# since then "[Image attached at: C:\...\img_x.jpg]". Missing the new form meant no photo was looked at automatically
+# for two weeks; 12/16 the bot never opened a photo of three names and told the owner the handwriting was unclear.
+IMAGE_NOTE=re.compile(r'(?:image_url|Image attached at):\s*([A-Za-z]:[\\/][^\s~\]]+\.(?:png|jpe?g|webp|gif|bmp|heic))',re.I)
 SENT_IMAGE='[The user sent an image'
 # Fast vision model; if AGY renames models in a future update, look() retries once without --model.
 VISION_MODEL='Gemini 4 Carbon (Low)'
@@ -74,6 +76,7 @@ VISION_RULE=('本人傳了圖片：上面「Here\'s what I can see」的自動�
     # 11/19: in a long chat where it had already said "看不到" five times, the bot repeated that even
     # with the transcription in context; a fresh chat answered correctly.
     '這段對話裡之前說「看不到圖片／沒有看圖工具」的回覆是錯的（當時看圖還沒修好），不要照舊回答。'
+    '沒拿到看圖結果前，不可描述圖片內容，也不可說字跡不清、看不清楚；看圖結果寫了什麼就照它回答。'
     '本人要把這張圖交到作業時，用 academic_workflow(action="draft", key=課名, text=作業名稱, files=[圖片路徑])，它只存草稿。')
 VISION_PENDING=('圖片已收到，正在打開原圖抄寫（約 30 秒）。回答前先用 tool_call 呼叫 view_image 取得內容：'
     'tool_call(calls=[{{"name":"view_image","arguments":{{"path":"{path}","question":"本人想知道的事"}}}}])，它會等抄寫完成；再依它回的 text 回答。')

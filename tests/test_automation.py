@@ -643,6 +643,39 @@ class CourseQuestionTests(unittest.TestCase):
         fetched=json.loads(tools['academic_workflow']['handler']({'action':'source','key':'tronclass|homework:c1:3'}))
         self.assertEqual(fetched['description'],long_desc)
 
+    def test_members_reads_the_tronclass_roster_and_tolerates_a_misread_name(self):
+        # 12/16: asked for three classmates' student numbers "在班級成員", the bot had no roster tool and
+        # said it had checked the member list after only searching announcements again.
+        import brief,plugin
+        rows=[dict(id='announcement:395868:1',kind='announcement',course='企業資源規劃',title='上課公告',
+            description='x',published_at='2026-12-01T10:00:00+08:00')]
+        workflow=AcademicWorkflow(fixture_root());workflow.ingest('tronclass','c',rows,complete=True)
+        roster=[dict(id=1,name='陳大文',user_no='411000001',department='資管',grade='3',roles=['student']),
+                dict(id=2,name='林小美',user_no='411000002',department='資管',grade='3',roles=['student']),
+                dict(id=3,name='王老師',user_no='',roles=['instructor'])]
+        calls=[]
+        def run(args):
+            calls.append(args)
+            return type('D',(),{'returncode':0,'stdout':json.dumps(roster,ensure_ascii=False).encode('utf-8')})()
+        config={'tronclass_repo':'C:/tc'}
+        found=brief.members(config,workflow,'企業資源規劃','陳大文、林小羙 張三',run=run)
+        self.assertEqual(calls[0][1:],['people','list','395868','--json'])
+        self.assertIn('陳大文 411000001 資管 3',found['text'])
+        self.assertIn('「林小羙」沒有完全相同的名字',found['text']);self.assertIn('林小美 411000002',found['text'])
+        self.assertIn('「張三」不在這門課的成員名單裡',found['text'])
+        everyone=brief.members(config,workflow,'企業資源規劃',run=run)['text']
+        self.assertIn('3 人',everyone);self.assertIn('王老師 無學號（老師）',everyone)
+        failed=brief.members(config,workflow,'企業資源規劃','陳大文',run=lambda a:type('D',(),{'stdout':b'not json'})())
+        self.assertEqual(failed['error'],'members_failed');self.assertIn('讀不到',failed['text'])
+        self.assertEqual(brief.members(config,workflow,'不存在的課',run=run)['error'],'course_not_found')
+        tools={}
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
+            'register_tool':lambda s,**k:tools.__setitem__(k['name'],k)})()
+        with patch.object(plugin,'load',return_value=({},workflow)):plugin.register(ctx)
+        self.assertIn('members',tools['academic_workflow']['schema']['parameters']['properties']['action']['enum'])
+        self.assertIn('action=members',plugin.COURSE_RULE)
+        self.assertTrue(plugin.academic_question(workflow,'幫我找一下他們的學號'))
+
     def test_screenshot_action_renders_homework_and_sanitizes_html(self):
         import asyncio,brief,plugin,tronclass_screenshot
         dirty='<p onclick="alert(1)">題目</p><img/onerror=bad() src="/a.png"><script>evil()</script><a href="javascript:bad()">x</a>'
@@ -1208,6 +1241,14 @@ class PhotoTests(unittest.TestCase):
     def test_gateway_note_yields_the_cached_path(self):
         import vision
         self.assertEqual(vision.image_paths(self.NOTE.format(path=self.photo)),[str(self.photo)])
+
+    def test_current_gateway_note_yields_the_cached_path(self):
+        # Since 12/02 Hermes writes "[Image attached at: …]"; the old pattern missed it and the bot answered
+        # a photo of three handwritten names without ever opening it.
+        import vision
+        note='幫我找一下他們的學號\n\n[Image attached at: '+str(self.photo)+']\n[screenshot]'
+        self.assertEqual(vision.image_paths(note),[str(self.photo)])
+        self.assertIn('看不清楚',vision.VISION_RULE)
 
     def test_only_cached_images_can_be_opened(self):
         import vision
