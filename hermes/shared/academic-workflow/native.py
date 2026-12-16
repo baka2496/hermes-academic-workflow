@@ -103,11 +103,15 @@ def bootstrap(config):
     if site not in sys.path:sys.path.append(site)
 
 
+# Every Hermes module that has held delegated_profile_scope, newest first; compat.py checks one still does.
+SCOPE_HOMES=('agent.subagents.routes','tools.delegate_tool_routes')
+
+
 def delegated_profile_scope(home):
     # Hermes 8340 (12/15) moved this from tools.delegate_tool_routes to agent.subagents.routes. The
     # failed import made our pre_tool_call crash every kanban_complete, so finished specialist cards
     # ended "blocked" and the owner never got the result. Try every known home, newest first.
-    for module in ('agent.subagents.routes','tools.delegate_tool_routes'):
+    for module in SCOPE_HOMES:
         try:scope=importlib.import_module(module).delegated_profile_scope
         except (ImportError,AttributeError):continue
         return scope(home)

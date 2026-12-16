@@ -398,12 +398,44 @@ HINTS={
 }
 GATEWAY_MANUAL_HINT='Hermes 已自動更新，但機器人還在跑舊版（自動重啟已關閉），派工等功能會出錯；請在電腦執行 hermes gateway restart（不要加 -p）。'
 # A stale gateway breaks features immediately; do not wait the two hours used for flaky sources.
-FAST_ALERT={'gateway':10}
+# A Hermes update that removed something we use is broken already, and the owner must hear before he finds out.
+FAST_ALERT={'gateway':10,'compat':0}
+COMPAT_TRIES=3
 
 
-def health_problems(workflow,*,recovery=(),preparation=True,gateways=()):
+def hermes_compat(workflow,config,*,payloads=None,check=None):
+    """(problems, record) for the newest installed Hermes: what this plugin uses that it no longer has.
+
+    12/02 and 12/15: Store updates silently changed the image note and moved a module; the owner found
+    out days later from wrong answers. The check runs once per Hermes version and per change of our code,
+    in its own process (compat.py), right after the update lands, before or while the gateway restarts."""
+    if config.get('check_hermes_compat',True) is False or not config.get('hermes_root'):return [],{}
+    import compat
+    if payloads is None:
+        from native import installed_payloads
+        payloads=installed_payloads()
+    if not payloads:return [],{}
+    payload=str(payloads[0]);home=config['hermes_root']
+    key='compat:'+digest([payload,compat.fingerprint(compat.default_sources(home))])
+    record=workflow.get_meta(key) or {}
+    if 'problems' not in record and record.get('tries',0)<COMPAT_TRIES:
+        try:
+            result=(check or compat.check_in_subprocess)(payload,home)
+            record={'problems':result['problems'],'checked':result.get('checked',0),'payload':payload}
+        except Exception as exc:
+            record={'tries':record.get('tries',0)+1,'error':(type(exc).__name__+': '+str(exc))[:240],'payload':payload}
+        workflow.set_meta(key,record)
+    if 'problems' in record:return record['problems'],record
+    if record.get('tries',0)>=COMPAT_TRIES:
+        # A check that cannot run is not a pass: say so instead of staying quiet after an update.
+        return [{'what':'相容性檢查','where':'compat.py','detail':'連續 '+str(COMPAT_TRIES)+' 次無法執行（'+record['error']+'）'}],record
+    return [],record
+
+
+def health_problems(workflow,*,recovery=(),preparation=True,gateways=(),compat=()):
     problems={}
     if gateways:problems['gateway']=list(gateways)
+    if compat:problems['compat']=list(compat)
     for source in workflow.sources():
         if source['source']=='tronclass' and source['scope']=='collector' and not source['complete']:
             problems['tronclass']=source['errors']
@@ -471,9 +503,11 @@ def restart_stale_gateway(workflow,config,gateways,clock,restart=None):
     return True
 
 
-def prepare_health(workflow,config,*,now=None,recovery=(),gateways=None,restart=None):
+def prepare_health(workflow,config,*,now=None,recovery=(),gateways=None,restart=None,compat=None):
     """Queue one Telegram alert when infrastructure stays broken, and one when it recovers."""
     clock=datetime.fromisoformat(iso(now))
+    if compat is None:compat,compat_record=hermes_compat(workflow,config)
+    else:compat_record={'problems':list(compat),'checked':len(compat)}
     threshold=timedelta(minutes=int(config.get('health_alert_after_minutes',120)))
     if gateways is None:
         from native import stale_gateways
@@ -485,13 +519,15 @@ def prepare_health(workflow,config,*,now=None,recovery=(),gateways=None,restart=
         if config.get('check_gateway',True) is not False:
             done=workflow.get_meta(workflow_pending) or {}
             key='health:restarted:'+clock.isoformat()
-            payload=dict(type='health',title='學業工作流狀態',artifacts=[],signature=[],
-                message='🔄 Hermes 更新後，機器人已自動重啟到新版（試了 '+str(done.get('attempts',1))+' 次）。')
+            message='🔄 Hermes 更新後，機器人已自動重啟到新版（試了 '+str(done.get('attempts',1))+' 次）。'
+            if compat:message+='\n⚠️ 但外掛有 '+str(len(compat))+' 項跟新版對不上，下一則說明。'
+            elif compat_record.get('checked'):message+='\n外掛用到的 '+str(compat_record['checked'])+' 項 Hermes 功能也檢查過，都還在。'
+            payload=dict(type='health',title='學業工作流狀態',artifacts=[],signature=[],message=message)
             with workflow.connection() as db:
                 db.execute('INSERT OR IGNORE INTO outbox VALUES (?,?,?,?,?,?,?)',(key,'','',encoded(payload),'pending',clock.isoformat(),None))
             # The automatic restart worked: said once, in one line; other checks run on the next tick.
             return {'state':'prepared','key':key,'problems':[]}
-    problems=health_problems(workflow,recovery=recovery,preparation=config.get('preparation_enabled',True) is not False,gateways=gateways)
+    problems=health_problems(workflow,recovery=recovery,preparation=config.get('preparation_enabled',True) is not False,gateways=gateways,compat=compat)
     since=workflow.meta_items('health_since:')
     for key in since:
         if key.split(':',1)[1] not in problems:workflow.delete_meta(key)
@@ -510,9 +546,16 @@ def prepare_health(workflow,config,*,now=None,recovery=(),gateways=None,restart=
     lines=['🩺 學業工作流狀態']
     # With automatic restart switched off nothing was tried, so do not claim three tries.
     manual=config.get('auto_restart_gateway',True) is False
-    for name in persistent:lines.append('• '+(GATEWAY_MANUAL_HINT if name=='gateway' and manual else HINTS[name]))
+    for name in persistent:
+        if name=='compat':
+            from compat import describe
+            found=describe(problems['compat'],limit=99)
+            lines.append('⚠️ Hermes 自動更新後，學業外掛用到的功能有 '+str(len(found))+' 項不見或改了，相關功能會出錯：')
+            lines.extend(describe(problems['compat']))
+            lines.append('需要修外掛；細節執行 academic.py doctor 可看。')
+        else:lines.append('• '+(GATEWAY_MANUAL_HINT if name=='gateway' and manual else HINTS[name]))
     resolved=[x for x in alerted if x not in persistent]
-    if resolved:lines.append('已恢復：'+'、'.join({'tronclass':'TronClass','gmail':'Gmail','interpretation':'解析服務','verification':'驗證服務','worker':'背景準備','gateway':'機器人版本'}.get(x,x) for x in resolved)+'。')
+    if resolved:lines.append('已恢復：'+'、'.join({'tronclass':'TronClass','gmail':'Gmail','interpretation':'解析服務','verification':'驗證服務','worker':'背景準備','gateway':'機器人版本','compat':'Hermes 相容性'}.get(x,x) for x in resolved)+'。')
     if not persistent:lines.append('目前所有來源與服務恢復正常。')
     key='health:'+digest(persistent)+':'+clock.isoformat()
     payload=dict(type='health',title='學業工作流狀態',message='\n'.join(lines),artifacts=[],signature=persistent)

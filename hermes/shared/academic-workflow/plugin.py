@@ -370,7 +370,7 @@ def register(ctx):
     ctx.register_tool(name='view_image',toolset=TOOLSET,schema={
         'name':'view_image','description':'看本人傳來的照片或截圖：打開 Hermes 暫存的圖片檔，抄出上面的文字、算式與數據。本人傳圖時一定先用它，不要說沒收到圖片。',
         'parameters':{'type':'object','required':['path'],'properties':{
-            'path':{'type':'string','description':'圖片路徑（訊息裡 image_url: 後面的路徑）'},
+            'path':{'type':'string','description':'圖片路徑（訊息裡 Image attached at: 或 image_url: 後面的路徑）'},
             'question':{'type':'string','description':'本人想從圖裡知道什麼'}}}},handler=view_image)
     ctx.register_hook('pre_llm_call',pre_llm_call)
     ctx.register_hook('pre_tool_call',pre_tool_call)

@@ -204,6 +204,9 @@ def doctor(config,workflow,*,probe=True):
     from native import stale_gateways
     stale=stale_gateways()
     check('gateway_current',not stale,'機器人還在跑舊版 Hermes（'+'、'.join(stale)+'）；執行 hermes gateway restart',required=False)
+    from publisher import hermes_compat
+    broken,_=hermes_compat(workflow,config)
+    check('hermes_compat',not broken,'新版 Hermes 少了學業外掛用到的功能，要修外掛：'+'；'.join(p['what']+'：'+p['detail']+'（'+p['where']+'）' for p in broken),required=False)
     from native import plugin_newer_than_gateway
     changed=plugin_newer_than_gateway(Path(__file__).parent)
     check('plugin_current',not changed,'學業程式（'+'、'.join(changed)+'）在機器人啟動後改過，機器人還在用舊版；執行 hermes gateway restart（不要加 -p，單一機器人重啟不會重新載入）',required=False)
