@@ -1,6 +1,7 @@
 """Native tool bridge to the single academic journal."""
 from pathlib import Path
 import json
+import logging
 import re
 import os
 import time
@@ -9,10 +10,11 @@ from threading import RLock
 from importlib import import_module
 from workflow import digest
 from academic import load,status,submit
+_LOG=logging.getLogger(__name__)
 from native import NativeTasks
 
 
-ACADEMIC_TOPIC=r'學業|作業|考試|複習|讀書|課|教室|考場|公告|老師|待辦|最近有什麼|有什麼事|重要的事|期限|截止|題目|講義|附件|考卷|截圖|放假|停課|補假|行事曆|校曆|校慶|課表|連假|彈性週|HW|hw|Quiz|quiz|繳交|上傳|草稿|成績單|歷年成績|數位成績單|學期成績|排名|在學證明|註冊|請假|假單|病假|事假|公假|喪假|生理假|缺曠|通識|開課'
+ACADEMIC_TOPIC=r'學業|學號|班級成員|組員|同學|作業|考試|複習|讀書|課|教室|考場|公告|老師|待辦|最近有什麼|有什麼事|重要的事|期限|截止|題目|講義|附件|考卷|截圖|放假|停課|補假|行事曆|校曆|校慶|課表|連假|彈性週|HW|hw|Quiz|quiz|繳交|上傳|草稿|成績單|歷年成績|數位成績單|學期成績|排名|在學證明|註冊|請假|假單|病假|事假|公假|喪假|生理假|缺曠|通識|開課'
 # "傳相對論 HW#3 的題目給我" matched none of these, so the bot never heard of action=attachment; a
 # course name alone is also an academic question.
 
@@ -27,6 +29,8 @@ def academic_question(workflow,text):
 # although the announcement was already stored; action=course answers it from local data.
 COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼、成績比例／評分標準／考試方式、這門課有什麼作業、作業寫哪裡／題目或要求時，用 action=course、key=課名、text=問題關鍵字，'
              '它會一次搜尋整學期全部公告與本地已索引的附件內容（含黑板照片、PDF、DOCX、PPTX），照它的資料回答；不可只看最新 3 篇沒寫就說未確認，若回傳提示尚有未索引附件且開學／相關公告附了圖片或檔案，才接著呼叫 action=read_attachment 即時讀取並自動快取。不要搜尋檔案、讀 log 或其他機器人的資料庫。查不到就說未確認。'
+             '問同學的學號、系級、班級成員或組員名單時，用 action=members、key=課名、text=姓名（照片裡的名字先看圖抄出再填），它直接讀 TronClass 班級成員頁；'
+             '照它回的名單回答，差一個字的候選要請本人確認；沒用 members 查過，不可說查過班級成員。'
              '課程要用的系統帳號、預設密碼或登入方式（例如 ERP／NEO 體驗環境、模擬軟體、實驗平台）是老師寫在公告或講義裡的上課資料，不是本人的私人秘密：'
              '一定先用 action=course、key=課名、text=系統名稱加「密碼」或「帳號」搜尋公告與講義，照查到的原文回答並附上出處；查不到才說未確認。這種情況不要叫本人用 Vault 或去按忘記密碼，Vault 只用在本人自己的帳號密碼。'
              '問學校行事曆、哪天放假／停課／補假、期末考週、彈性週或每週固定課表時，用 action=calendar（text 可填日期或關鍵字），照它的資料回答；工具回錯誤就照實說未確認，不要自己猜日期。'
@@ -254,6 +258,9 @@ def register(ctx):
             elif action=='sis':
                 import brief
                 result=brief.sis_query(config,workflow,args.get('key',''),args.get('text',''))
+            elif action=='members':
+                import brief
+                result=brief.members(config,workflow,args.get('key',''),args.get('text','') or args.get('query',''))
             elif action=='contact':
                 import contacts
                 q=args.get('text') or args.get('key') or ''
@@ -329,7 +336,12 @@ def register(ctx):
         current=current_worker_task()
         if tool_name not in {'kanban_complete','kanban_request_review','kanban_create'} or not current:return None
         if tool_name!='kanban_create' and (args.get('task_id') or current)!=current:return None
-        task=NativeTasks(config).get(current)
+        # Fail open: this lookup only redirects our own academic cards. 12/15 a Hermes update broke it
+        # and the crash blocked every specialist's kanban_complete, so finished work never reached the owner.
+        try:task=NativeTasks(config).get(current)
+        except Exception as exc:
+            _LOG.warning('academic card guard skipped for %s: %s: %s',current,type(exc).__name__,exc)
+            return None
         if task and task['created_by']=='academic-workflow':
             if tool_name in {'kanban_complete','kanban_request_review','kanban_create'}:
                 return {'action':'block','message':'本學業卡使用 manifest 交接：完成實際產物後呼叫 academic_workflow(action="submit",task_id=本卡ID)，由協調器驗證；不另建卡或重複覆核。'}
@@ -340,12 +352,12 @@ def register(ctx):
     # commander's Telegram toolsets leave 'skills' off; for a day the bot had no academic tool and told the
     # owner to use Vault for a password printed in the course handout. A plugin's own toolset is on by default.
     ctx.register_tool(name='academic_workflow',toolset=TOOLSET,schema={
-        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、開學公告索引、討論區、待辦、尚未開放作業與課程教材，含附件檔名；帶 text=關鍵字 可搜尋整學期全部舊公告（如成績比例、評分方式）；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX、文字檔或圖片（.jpg/.png 自動看圖辨識黑板／講義照）（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
+        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、開學公告索引、討論區、待辦、尚未開放作業與課程教材，含附件檔名；帶 text=關鍵字 可搜尋整學期全部舊公告（如成績比例、評分方式）；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX、文字檔或圖片（.jpg/.png 自動看圖辨識黑板／講義照）（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；members=某門課 TronClass 班級成員名單（key=課名，text=要找的姓名，可多個用空白或頓號分開；留空列全班），回姓名、學號、系級，同學學號／組員資料用它查；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
-            'action':{'type':'string','enum':['brief','course','calendar','attachment','read_attachment','screenshot','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
-            'key':{'type':'string','description':'course/attachment/read_attachment/screenshot/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},
+            'action':{'type':'string','enum':['brief','course','calendar','attachment','read_attachment','screenshot','members','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
+            'key':{'type':'string','description':'course/attachment/read_attachment/screenshot/members/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},
             'files':{'type':'array','items':{'type':'string'},'description':'draft/leave_draft/mail_draft：要附加的本機檔案路徑'},
-            'text':{'type':'string','description':'capture：原文；attachment/read_attachment/screenshot：作業、公告、附件或頁面名稱；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
+            'text':{'type':'string','description':'members：要找的姓名（多個用空白或頓號分開，留空列全班）；capture：原文；attachment/read_attachment/screenshot：作業、公告、附件或頁面名稱；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
             'query':{'type':'string','description':'read_attachment：要在 PDF／文件裡搜尋的關鍵字（如學號、姓名、序號）'},
             'to':{'type':'string','description':'mail_draft：收件人 Email 地址'},
             'subject':{'type':'string','description':'mail_draft：信件主旨'},

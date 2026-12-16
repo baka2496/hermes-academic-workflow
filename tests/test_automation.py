@@ -501,6 +501,43 @@ class ScheduledDeliveryTests(unittest.TestCase):
                 with native.commander_scope(config):pass
             self.assertEqual(bound,['delegated'])
 
+    def test_commander_scope_finds_the_helper_after_hermes_moved_it(self):
+        # 12/15: Hermes 8340 moved delegated_profile_scope to agent.subagents.routes; the old import
+        # crashed every specialist's kanban_complete and the owner never heard the card was done.
+        import native,types,contextlib
+        bound=[]
+        constants=types.ModuleType('hermes_constants')
+        constants.get_hermes_home=lambda:Path('C:/h/profiles/tronclass');constants.hermes_home_key=lambda p:Path(p).as_posix().lower()
+        routes=types.ModuleType('agent.subagents.routes')
+        routes.delegated_profile_scope=lambda h:(bound.append(Path(h).name),contextlib.nullcontext())[1]
+        modules={'hermes_constants':constants,'agent':types.ModuleType('agent'),'agent.subagents':types.ModuleType('agent.subagents'),
+            'agent.subagents.routes':routes,'tools':types.ModuleType('tools'),'tools.delegate_tool_routes':None}
+        with patch.object(native,'bootstrap',lambda c:None),patch.dict(sys.modules,modules):
+            with native.commander_scope({'hermes_root':'C:/h'}):pass
+        self.assertEqual(bound,['commander'])
+
+    def test_a_broken_card_lookup_never_blocks_kanban_complete(self):
+        import plugin
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),'register_tool':lambda s,**k:None})()
+        with patch.object(plugin,'load',return_value=({},AcademicWorkflow(fixture_root()))):plugin.register(ctx)
+        hook=ctx.hooks['pre_tool_call']
+        class Broken:
+            def __init__(self,config):pass
+            def get(self,task_id):raise ModuleNotFoundError("No module named 'tools.delegate_tool_routes'")
+        with patch.object(plugin,'current_worker_task',return_value='t_1'),patch.object(plugin,'NativeTasks',Broken):
+            with self.assertLogs(plugin._LOG,'WARNING') as logs:
+                for tool in ('kanban_complete','kanban_request_review','kanban_create'):
+                    self.assertIsNone(hook(tool_name=tool,args={'task_id':'t_1'}))
+        self.assertIn('ModuleNotFoundError',logs.output[0]) # fail open, but leave a trace
+
+    def test_an_error_inside_the_scope_is_not_reported_as_a_missing_helper(self):
+        import native,types
+        routes=types.ModuleType('agent.subagents.routes')
+        def broken(home):raise AttributeError('inner bug')
+        routes.delegated_profile_scope=broken
+        with patch.dict(sys.modules,{'agent':types.ModuleType('agent'),'agent.subagents':types.ModuleType('agent.subagents'),'agent.subagents.routes':routes}):
+            with self.assertRaisesRegex(AttributeError,'inner bug'):native.delegated_profile_scope('C:/h')
+
 
 class StatusQuestionTests(unittest.TestCase):
     def test_status_questions_are_answered_from_the_complete_brief(self):
@@ -605,6 +642,47 @@ class CourseQuestionTests(unittest.TestCase):
         with patch.object(plugin,'load',return_value=({},workflow)):plugin.register(ctx)
         fetched=json.loads(tools['academic_workflow']['handler']({'action':'source','key':'tronclass|homework:c1:3'}))
         self.assertEqual(fetched['description'],long_desc)
+
+    def test_members_reads_the_tronclass_roster_and_tolerates_a_misread_name(self):
+        # 12/16: asked for three classmates' student numbers "在班級成員", the bot had no roster tool and
+        # said it had checked the member list after only searching announcements again.
+        import brief,plugin
+        rows=[dict(id='announcement:395868:1',kind='announcement',course='企業資源規劃',title='上課公告',
+            description='x',published_at='2026-12-01T10:00:00+08:00')]
+        workflow=AcademicWorkflow(fixture_root());workflow.ingest('tronclass','c',rows,complete=True)
+        roster=[dict(id=1,name='陳大文',user_no='411000001',department='資管',grade='3',roles=['student']),
+                dict(id=2,name='林小美',user_no='411000002',department='資管',grade='3',roles=['student']),
+                dict(id=3,name='王老師',user_no='',roles=['instructor'])]
+        calls=[]
+        def run(args):
+            calls.append(args)
+            return type('D',(),{'returncode':0,'stdout':json.dumps(roster,ensure_ascii=False).encode('utf-8')})()
+        config={'tronclass_repo':'C:/tc'}
+        found=brief.members(config,workflow,'企業資源規劃','陳大文、林小羙 張三',run=run)
+        self.assertEqual(calls[0][1:],['people','list','395868','--json'])
+        self.assertIn('陳大文 411000001 資管 3',found['text'])
+        self.assertIn('「林小羙」沒有完全相同的名字',found['text']);self.assertIn('林小美 411000002',found['text'])
+        self.assertIn('「張三」不在這門課的成員名單裡',found['text'])
+        everyone=brief.members(config,workflow,'企業資源規劃',run=run)['text']
+        self.assertIn('3 人',everyone);self.assertIn('王老師 無學號（老師）',everyone)
+        failed=brief.members(config,workflow,'企業資源規劃','陳大文',run=lambda a:type('D',(),{'stdout':b'not json'})())
+        self.assertEqual(failed['error'],'members_failed');self.assertIn('讀不到',failed['text'])
+        self.assertEqual(brief.members(config,workflow,'不存在的課',run=run)['error'],'course_not_found')
+        # A failed or error-shaped answer must say "讀不到", never "不在這門課的成員名單裡".
+        for bad in (type('D',(),{'returncode':1,'stdout':b'[]'})(),type('D',(),{'returncode':0,'stdout':b'{"error":"401"}'})(),
+                    type('D',(),{'returncode':0,'stdout':b'[]'})()):
+            result=brief.members(config,workflow,'企業資源規劃','陳大文',run=lambda a,bad=bad:bad)
+            self.assertEqual(result['error'],'members_failed');self.assertNotIn('不在這門課',result['text'])
+        tools={}
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),
+            'register_tool':lambda s,**k:tools.__setitem__(k['name'],k)})()
+        with patch.object(plugin,'load',return_value=({},workflow)):plugin.register(ctx)
+        self.assertIn('members',tools['academic_workflow']['schema']['parameters']['properties']['action']['enum'])
+        self.assertIn('members',tools['academic_workflow']['schema']['parameters']['properties']['text']['description'])
+        with patch.object(brief,'members',lambda c,w,key,names:{'text':key+'|'+names}):
+            self.assertEqual(json.loads(tools['academic_workflow']['handler']({'action':'members','key':'企業資源規劃','text':'陳大文'}))['text'],'企業資源規劃|陳大文')
+        self.assertIn('action=members',plugin.COURSE_RULE)
+        self.assertTrue(plugin.academic_question(workflow,'幫我找一下他們的學號'))
 
     def test_screenshot_action_renders_homework_and_sanitizes_html(self):
         import asyncio,brief,plugin,tronclass_screenshot
@@ -1172,6 +1250,22 @@ class PhotoTests(unittest.TestCase):
         import vision
         self.assertEqual(vision.image_paths(self.NOTE.format(path=self.photo)),[str(self.photo)])
 
+    def test_current_gateway_note_yields_the_cached_path(self):
+        # Since 12/02 Hermes writes "[Image attached at: …]"; the old pattern missed it and the bot answered
+        # a photo of three handwritten names without ever opening it.
+        import vision
+        note='幫我找一下他們的學號\n\n[Image attached at: '+str(self.photo)+']\n[screenshot]'
+        self.assertEqual(vision.image_paths(note),[str(self.photo)])
+        self.assertIn('看不清楚',vision.VISION_RULE)
+        # Through the real plugin hook, not just the regex.
+        import plugin
+        ctx=type('Ctx',(),{'hooks':{},'register_hook':lambda s,n,h:s.hooks.__setitem__(n,h),'register_tool':lambda s,**k:None})()
+        with patch.object(plugin,'load',return_value=({},AcademicWorkflow(self.root))):plugin.register(ctx)
+        seen=[]
+        with patch.object(vision.Looker,'context',lambda s,paths,q='',wait=0:seen.append(paths) or '看圖內容\n'):
+            context=ctx.hooks['pre_llm_call'](session_id='s',turn_id='t',platform='telegram',user_message=note)['context']
+        self.assertEqual(seen,[[str(self.photo)]]);self.assertIn('看圖內容',context)
+
     def test_only_cached_images_can_be_opened(self):
         import vision
         roots=[self.root/'profiles/commander/cache']
@@ -1185,7 +1279,7 @@ class PhotoTests(unittest.TestCase):
         import vision
         seen=[]
         class Done:
-            def __init__(self,out):self.stdout=out.encode('utf-8')
+            def __init__(self,out):self.stdout=out.encode('utf-8');self.stderr=b''
         def ok(args):seen.append(args);return Done(json.dumps({'status':'SUCCESS','response':'電磁場張量 F 的勞侖茲變換推導'}))
         result=vision.look(str(self.photo),'這在算什麼',roots=[self.root],run=ok)
         self.assertIn('勞侖茲',result['text'])
@@ -1227,7 +1321,7 @@ class PhotoTests(unittest.TestCase):
         import vision,threading
         gate=threading.Event();calls=[]
         class Done:
-            def __init__(self,out):self.stdout=out.encode('utf-8')
+            def __init__(self,out):self.stdout=out.encode('utf-8');self.stderr=b''
         def slow(args):
             calls.append(1);gate.wait(5)
             return Done(json.dumps({'status':'SUCCESS','response':'勞侖茲變換'}))
@@ -1458,7 +1552,7 @@ class ContactLookupTests(unittest.TestCase):
         self.assertEqual(blocked['error'],'file_not_allowed')
         seen=[]
         class Done:
-            def __init__(self,out):self.stdout=out.encode('utf-8')
+            def __init__(self,out):self.stdout=out.encode('utf-8');self.stderr=b''
         def fake_run(payload):
             seen.append(payload)
             return Done(json.dumps({'ok':True,'verified':True,'to':payload['to'],'subject':payload['subject'],
@@ -1485,7 +1579,7 @@ class ContactLookupTests(unittest.TestCase):
             return out_path
         seen=[]
         class Done:
-            def __init__(self,out):self.stdout=out.encode('utf-8')
+            def __init__(self,out):self.stdout=out.encode('utf-8');self.stderr=b''
         def fake_run(payload):
             seen.append(payload)
             return Done(json.dumps({'ok':True,'verified':True,'to':payload['to'],'subject':payload['subject'],

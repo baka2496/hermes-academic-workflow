@@ -2,6 +2,7 @@
 from contextlib import contextmanager,closing
 from dataclasses import asdict
 from pathlib import Path
+import importlib
 import json
 import os
 import re
@@ -102,13 +103,23 @@ def bootstrap(config):
     if site not in sys.path:sys.path.append(site)
 
 
+def delegated_profile_scope(home):
+    # Hermes 8340 (12/15) moved this from tools.delegate_tool_routes to agent.subagents.routes. The
+    # failed import made our pre_tool_call crash every kanban_complete, so finished specialist cards
+    # ended "blocked" and the owner never got the result. Try every known home, newest first.
+    for module in ('agent.subagents.routes','tools.delegate_tool_routes'):
+        try:scope=importlib.import_module(module).delegated_profile_scope
+        except (ImportError,AttributeError):continue
+        return scope(home)
+    raise ImportError('delegated_profile_scope not found in this Hermes version')
+
+
 @contextmanager
 def commander_scope(config):
     bootstrap(config)
     home=Path(config['hermes_root'])/'profiles/commander'
     from hermes_constants import get_hermes_home,hermes_home_key
     if hermes_home_key(home)!=hermes_home_key(get_hermes_home()):
-        from tools.delegate_tool_routes import delegated_profile_scope
         with delegated_profile_scope(home):yield
         return
     # The scheduler runs this script AS commander (HERMES_HOME=profiles/commander), where
