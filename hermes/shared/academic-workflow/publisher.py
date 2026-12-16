@@ -524,18 +524,21 @@ def prepare_health(workflow,config,*,now=None,recovery=(),gateways=None,restart=
             done=workflow.get_meta(workflow_pending) or {}
             key='health:restarted:'+clock.isoformat()
             message='🔄 Hermes 更新後，機器人已自動重啟到新版（試了 '+str(done.get('attempts',1))+' 次）。'
+            alerted=workflow.get_meta('health_alerted',[]) or []
             if compat:
                 from compat import describe
                 found=describe(compat,limit=99)
-                alerted=workflow.get_meta('health_alerted',[]) or []
                 if 'compat' in alerted:message+='\n⚠️ 但學業外掛有 '+str(len(found))+' 項跟新版對不上（前一則已說明），還沒修好。'
                 else:
                     message+='\n⚠️ 但學業外掛用到的功能有 '+str(len(found))+' 項跟新版對不上，相關功能會出錯：\n'+'\n'.join(describe(compat))
                     workflow.set_meta('health_since:compat',workflow.get_meta('health_since:compat') or clock.isoformat())
             elif compat_record.get('checked'):message+='\n外掛用到的 '+str(compat_record['checked'])+' 項 Hermes 功能也檢查過，都還在。'
-            # Delivery stores the signature as what the owner has been told: with 'compat' in it the regular
-            # alert does not repeat the list, and "已恢復" still follows once it is fixed.
-            payload=dict(type='health',title='學業工作流狀態',artifacts=[],signature=['compat'] if compat else [],message=message)
+            # Delivery stores the signature as what the owner has been told. Keep every other alert he already
+            # got (review 12/17: an empty signature made unfixed TronClass/Gmail alerts repeat and fixed ones never
+            # say "已恢復"); 'gateway' is answered by this notice; with 'compat' in it the regular alert does not
+            # repeat the list, and "已恢復" still follows once it is fixed.
+            told=(set(alerted)-{'gateway'})|({'compat'} if compat else set())
+            payload=dict(type='health',title='學業工作流狀態',artifacts=[],signature=sorted(told),message=message)
             with workflow.connection() as db:
                 db.execute('INSERT OR IGNORE INTO outbox VALUES (?,?,?,?,?,?,?)',(key,'','',encoded(payload),'pending',clock.isoformat(),None))
             # The automatic restart worked: said once, in one line; other checks run on the next tick.

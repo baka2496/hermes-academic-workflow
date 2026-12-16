@@ -233,6 +233,28 @@ class SchedulerTests(unittest.TestCase):
         transport=sent_ok();workflow.publish(transport,now='2026-12-15T18:00:00+08:00',kinds={'health'})
         self.assertIn('已恢復：Hermes 相容性',transport.texts[0])
 
+    def test_restart_notice_keeps_other_alerts_the_owner_already_got(self):
+        # Review 12/17: the notice's empty signature wiped the record of a TronClass alert still unfixed.
+        workflow=AcademicWorkflow(fixture_root());config={'daily_hour':8}
+        prepare_health(workflow,config,now='2026-12-15T16:00:00+08:00',gateways=['old'],restart=lambda c:None,compat=[])
+        workflow.set_meta('health_alerted',['gateway','tronclass'])
+        with patch('publisher.hermes_compat',return_value=([],{'problems':[],'checked':60})):
+            prepare_health(workflow,dict(config,hermes_root=str(fixture_root())),now='2026-12-15T16:05:00+08:00',gateways=[],restart=lambda c:None)
+        notice=next(x['payload'] for x in workflow.publications() if '已自動重啟' in x['payload'].get('message',''))
+        self.assertEqual(notice['signature'],['tronclass'])
+
+    def test_doctor_reports_a_check_that_crashed(self):
+        # Review 12/17: before the scheduler gives up, a crashed check looked like a pass in doctor.
+        import academic
+        crashed=([],{'tries':1,'error':'RuntimeError: boom','payload':'P'})
+        with patch('publisher.hermes_compat',return_value=crashed):
+            result=academic.doctor({'hermes_root':str(fixture_root())},AcademicWorkflow(fixture_root()))
+        check=next(c for c in result['checks'] if c['name']=='hermes_compat')
+        self.assertFalse(check['ok']);self.assertIn('RuntimeError: boom',check['fix'])
+        with patch('publisher.hermes_compat',return_value=([],{'problems':[],'checked':60})):
+            result=academic.doctor({'hermes_root':str(fixture_root())},AcademicWorkflow(fixture_root()))
+        self.assertTrue(next(c for c in result['checks'] if c['name']=='hermes_compat')['ok'])
+
     def test_alert_fits_a_phone(self):
         broken=[{'what':'agent.x.y'+str(i),'where':'native.py:'+str(i),'detail':'找不到'} for i in range(8)]
         lines=compat.describe(broken)
