@@ -1263,7 +1263,7 @@ class PhotoTests(unittest.TestCase):
         import vision
         seen=[]
         class Done:
-            def __init__(self,out):self.stdout=out.encode('utf-8')
+            def __init__(self,out):self.stdout=out.encode('utf-8');self.stderr=b''
         def ok(args):seen.append(args);return Done(json.dumps({'status':'SUCCESS','response':'電磁場張量 F 的勞侖茲變換推導'}))
         result=vision.look(str(self.photo),'這在算什麼',roots=[self.root],run=ok)
         self.assertIn('勞侖茲',result['text'])
@@ -1305,7 +1305,7 @@ class PhotoTests(unittest.TestCase):
         import vision,threading
         gate=threading.Event();calls=[]
         class Done:
-            def __init__(self,out):self.stdout=out.encode('utf-8')
+            def __init__(self,out):self.stdout=out.encode('utf-8');self.stderr=b''
         def slow(args):
             calls.append(1);gate.wait(5)
             return Done(json.dumps({'status':'SUCCESS','response':'勞侖茲變換'}))
@@ -1536,7 +1536,7 @@ class ContactLookupTests(unittest.TestCase):
         self.assertEqual(blocked['error'],'file_not_allowed')
         seen=[]
         class Done:
-            def __init__(self,out):self.stdout=out.encode('utf-8')
+            def __init__(self,out):self.stdout=out.encode('utf-8');self.stderr=b''
         def fake_run(payload):
             seen.append(payload)
             return Done(json.dumps({'ok':True,'verified':True,'to':payload['to'],'subject':payload['subject'],
@@ -1563,7 +1563,7 @@ class ContactLookupTests(unittest.TestCase):
             return out_path
         seen=[]
         class Done:
-            def __init__(self,out):self.stdout=out.encode('utf-8')
+            def __init__(self,out):self.stdout=out.encode('utf-8');self.stderr=b''
         def fake_run(payload):
             seen.append(payload)
             return Done(json.dumps({'ok':True,'verified':True,'to':payload['to'],'subject':payload['subject'],
