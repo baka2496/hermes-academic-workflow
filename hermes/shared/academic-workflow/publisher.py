@@ -401,9 +401,10 @@ GATEWAY_MANUAL_HINT='Hermes 已自動更新，但機器人還在跑舊版（自�
 # A Hermes update that removed something we use is broken already, and the owner must hear before he finds out.
 FAST_ALERT={'gateway':10,'compat':0}
 COMPAT_TRIES=3
+COMPAT_RETRY=timedelta(hours=6)
 
 
-def hermes_compat(workflow,config,*,payloads=None,check=None):
+def hermes_compat(workflow,config,*,payloads=None,check=None,now=None):
     """(problems, record) for the newest installed Hermes: what this plugin uses that it no longer has.
 
     12/02 and 12/15: Store updates silently changed the image note and moved a module; the owner found
@@ -418,12 +419,15 @@ def hermes_compat(workflow,config,*,payloads=None,check=None):
     payload=str(payloads[0]);home=config['hermes_root']
     key='compat:'+digest([payload,compat.fingerprint(compat.default_sources(home))])
     record=workflow.get_meta(key) or {}
-    if 'problems' not in record and record.get('tries',0)<COMPAT_TRIES:
+    clock=datetime.fromisoformat(iso(now))
+    # After three failed runs, try again every six hours: a file locked while the update landed heals itself.
+    due=record.get('tries',0)<COMPAT_TRIES or clock-datetime.fromisoformat(record.get('at') or clock.isoformat())>=COMPAT_RETRY
+    if 'problems' not in record and due:
         try:
             result=(check or compat.check_in_subprocess)(payload,home)
             record={'problems':result['problems'],'checked':result.get('checked',0),'payload':payload}
         except Exception as exc:
-            record={'tries':record.get('tries',0)+1,'error':(type(exc).__name__+': '+str(exc))[:240],'payload':payload}
+            record={'tries':record.get('tries',0)+1,'error':(type(exc).__name__+': '+str(exc))[:240],'payload':payload,'at':clock.isoformat()}
         workflow.set_meta(key,record)
     if 'problems' in record:return record['problems'],record
     if record.get('tries',0)>=COMPAT_TRIES:
@@ -506,7 +510,7 @@ def restart_stale_gateway(workflow,config,gateways,clock,restart=None):
 def prepare_health(workflow,config,*,now=None,recovery=(),gateways=None,restart=None,compat=None):
     """Queue one Telegram alert when infrastructure stays broken, and one when it recovers."""
     clock=datetime.fromisoformat(iso(now))
-    if compat is None:compat,compat_record=hermes_compat(workflow,config)
+    if compat is None:compat,compat_record=hermes_compat(workflow,config,now=clock.isoformat())
     else:compat_record={'problems':list(compat),'checked':len(compat)}
     threshold=timedelta(minutes=int(config.get('health_alert_after_minutes',120)))
     if gateways is None:
@@ -520,9 +524,18 @@ def prepare_health(workflow,config,*,now=None,recovery=(),gateways=None,restart=
             done=workflow.get_meta(workflow_pending) or {}
             key='health:restarted:'+clock.isoformat()
             message='🔄 Hermes 更新後，機器人已自動重啟到新版（試了 '+str(done.get('attempts',1))+' 次）。'
-            if compat:message+='\n⚠️ 但外掛有 '+str(len(compat))+' 項跟新版對不上，下一則說明。'
+            if compat:
+                from compat import describe
+                found=describe(compat,limit=99)
+                alerted=workflow.get_meta('health_alerted',[]) or []
+                if 'compat' in alerted:message+='\n⚠️ 但學業外掛有 '+str(len(found))+' 項跟新版對不上（前一則已說明），還沒修好。'
+                else:
+                    message+='\n⚠️ 但學業外掛用到的功能有 '+str(len(found))+' 項跟新版對不上，相關功能會出錯：\n'+'\n'.join(describe(compat))
+                    workflow.set_meta('health_since:compat',workflow.get_meta('health_since:compat') or clock.isoformat())
             elif compat_record.get('checked'):message+='\n外掛用到的 '+str(compat_record['checked'])+' 項 Hermes 功能也檢查過，都還在。'
-            payload=dict(type='health',title='學業工作流狀態',artifacts=[],signature=[],message=message)
+            # Delivery stores the signature as what the owner has been told: with 'compat' in it the regular
+            # alert does not repeat the list, and "已恢復" still follows once it is fixed.
+            payload=dict(type='health',title='學業工作流狀態',artifacts=[],signature=['compat'] if compat else [],message=message)
             with workflow.connection() as db:
                 db.execute('INSERT OR IGNORE INTO outbox VALUES (?,?,?,?,?,?,?)',(key,'','',encoded(payload),'pending',clock.isoformat(),None))
             # The automatic restart worked: said once, in one line; other checks run on the next tick.

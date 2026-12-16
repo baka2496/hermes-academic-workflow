@@ -36,10 +36,11 @@ def _root(module):return (module or '').split('.')[0]
 
 
 def _catches_import_error(handler):
-    names=[]
-    for node in ([handler.type] if not isinstance(handler.type,ast.Tuple) else handler.type.elts) if handler.type else []:
-        names.append(getattr(node,'id',None) or getattr(node,'attr',None))
-    return handler.type is None or any(n in {'ImportError','ModuleNotFoundError','Exception','BaseException'} for n in names)
+    # Only an explicit ImportError handler marks an import fallback. "except Exception" around calls is
+    # error handling, and treating its branches as either-or would hide a function Hermes removed.
+    if handler.type is None:return False
+    nodes=handler.type.elts if isinstance(handler.type,ast.Tuple) else [handler.type]
+    return any((getattr(n,'id',None) or getattr(n,'attr',None)) in {'ImportError','ModuleNotFoundError'} for n in nodes)
 
 
 class _Scan(ast.NodeVisitor):
@@ -49,7 +50,7 @@ class _Scan(ast.NodeVisitor):
         self.name=name;self.alias={};self.foreign=set();self.uses={};self.hooks={};self.group=None;self.groups={}
 
     def add(self,module,attrs,line,call=None,group=None):
-        group=group or self.group
+        # Only imports (and names bound by alternative imports) are either-or; every other use is required.
         key=(module,tuple(attrs),group)
         use=self.uses.setdefault(key,{'module':module,'attrs':list(attrs),'where':[],'calls':[],'group':group})
         if self.name+':'+str(line) not in use['where']:use['where'].append(self.name+':'+str(line))
@@ -76,14 +77,16 @@ class _Scan(ast.NodeVisitor):
         for item in node.names:
             local=item.asname or item.name
             if node.level==0 and _root(node.module) in HERMES_ROOTS:
-                self.bind(local,node.module,[item.name]);self.add(node.module,[item.name],node.lineno)
+                self.bind(local,node.module,[item.name]);self.add(node.module,[item.name],node.lineno,group=self.group)
             else:self.foreign.add(local)
 
     def visit_Import(self,node):
         for item in node.names:
             if _root(item.name) not in HERMES_ROOTS:self.foreign.add(item.asname or item.name.split('.')[0]);continue
-            self.add(item.name,[],node.lineno)
+            self.add(item.name,[],node.lineno,group=self.group)
+            # "import hermes_cli.kanban_db" binds hermes_cli; later hermes_cli.kanban_db.x(...) is checked too.
             if item.asname:self.bind(item.asname,item.name,[])
+            else:self.bind(_root(item.name),_root(item.name),[])
 
     def bind(self,local,module,attrs):
         # try/except ImportError binds one name twice; a later use means whichever import worked.
@@ -215,14 +218,21 @@ def check_uses(uses,hooks):
     return problems
 
 
+def tiny_png():
+    """A valid 1x1 white PNG, built so every chunk length and CRC is right."""
+    import struct,zlib
+    chunk=lambda kind,data:struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+    return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,2,0,0,0))
+        +chunk(b'IDAT',zlib.compress(b'\x00\xff\xff\xff'))+chunk(b'IEND',b''))
+
+
 def check_image_note():
     """Hermes writes a note naming each photo's local path; vision.IMAGE_NOTE must still read it."""
     import tempfile
     sys.path.insert(0,str(HERE))
     from vision import IMAGE_NOTE
     where='vision.py IMAGE_NOTE'
-    png=bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010806000000'
-        '1f15c4890000000d49444154789c6360f8cfc0f01f0005fe02fea7d65a2b0000000049454e44ae426082')
+    png=tiny_png()
     with tempfile.TemporaryDirectory() as folder:
         path=os.path.join(folder,'img_compat.png')
         with open(path,'wb') as fh:fh.write(png)

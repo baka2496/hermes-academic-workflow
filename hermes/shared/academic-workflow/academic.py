@@ -205,7 +205,9 @@ def doctor(config,workflow,*,probe=True):
     stale=stale_gateways()
     check('gateway_current',not stale,'機器人還在跑舊版 Hermes（'+'、'.join(stale)+'）；執行 hermes gateway restart',required=False)
     from publisher import hermes_compat
-    broken,_=hermes_compat(workflow,config)
+    broken,record=hermes_compat(workflow,config)
+    # A check that crashed is not a pass, even before the scheduler gives up on it.
+    if not broken and record.get('error'):broken=[{'what':'相容性檢查','where':'compat.py','detail':'無法執行（'+record['error']+'）'}]
     check('hermes_compat',not broken,'新版 Hermes 少了學業外掛用到的功能，要修外掛：'+'；'.join(p['what']+'：'+p['detail']+'（'+p['where']+'）' for p in broken),required=False)
     from native import plugin_newer_than_gateway
     changed=plugin_newer_than_gateway(Path(__file__).parent)
