@@ -1,5 +1,5 @@
 """「我的修課清單」(12/19)：機器人把整句話當成全校開課查詢的關鍵字，回「查不到」。
-本人要的是修過的所有課，從學生資訊平台成績查詢依學期列出；問「這學期」才只看最新學期並補上課時間。
+本人要的是修過的所有課，從學生資訊平台成績查詢依學期列出（一律全部學期），最新學期補上課時間。
 這裡的課名、老師、成績全是虛構資料（儲存庫是公開的，不能放真實修課紀錄）。"""
 from pathlib import Path
 import json
@@ -90,11 +90,14 @@ class MyCoursesTests(unittest.TestCase):
         self.assertEqual(brief._match(slots,'微積分（一）'),{'times':['週二']})
         self.assertEqual(brief._match(slots,'微積分'),{'times':['週二']})
         self.assertIsNone(brief._match(slots,''))
+        self.assertIsNone(brief._match({'微積分(二)':{'times':['週三']}},'微積分(一)'))  # two markers: two courses
+        self.assertEqual(brief._match({'微積分':{'times':['週四']}},'微積分(一)'),{'times':['週四']})
 
     def test_sis_behind_tronclass_is_flagged(self):
         self.workflow.set_meta('catalog',[{'name':'新課','semester':'119-2','status':'active'}])
         text=brief.my_courses(self.config,self.workflow,run=self.sis)['text']
         self.assertIn('TronClass 已是 119-2，學生資訊平台成績頁最新只到 119-1，新學期的課未確認',text)
+        self.assertNotIn('週四',text)  # this term's timetable is not pasted onto the older SIS term
 
     def test_only_conduct_row_falls_back(self):
         out=brief.my_courses(self.config,self.workflow,run=lambda a:self.sis(a,[grade(119,1,'操行','',0)]))
@@ -129,6 +132,29 @@ class MyCoursesTests(unittest.TestCase):
         out=brief.sis_query(self.config,self.workflow,'courses','有哪些示範系統的課',run=run)
         self.assertEqual(seen,['有哪些示範系統的課','示範系統'])
         self.assertIn('示範系統｜己老師',out['text'])
+
+    def test_retry_only_trims_question_words(self):
+        empty=json.dumps({'totalItemCount':0,'result':[]}).encode()
+        for text,expect in [('資料庫',['資料庫']),('自我探索',['自我探索']),('本學期開的英文課',['本學期開的英文課','英文'])]:
+            seen=[]
+            brief.sis_query(self.config,self.workflow,'courses',text,run=lambda argv:(seen.append(argv[argv.index('--keyword')+1]),Done(0,empty))[1])
+            self.assertEqual(seen,expect,text)
+
+    def test_retry_says_what_it_searched(self):
+        def run(argv):
+            kw=argv[argv.index('--keyword')+1]
+            rows=[{'couCNa':'示範系統','tchCNa':'己老師','credit':3}] if kw=='示範系統' else []
+            return Done(0,json.dumps({'totalItemCount':len(rows),'result':rows},ensure_ascii=False).encode('utf-8'))
+        out=brief.sis_query(self.config,self.workflow,'courses','有哪些示範系統的課',run=run)
+        self.assertIn('用「有哪些示範系統的課」查無，改用「示範系統」查',out['text'])
+
+    def test_missing_credit_is_unconfirmed_not_zero(self):
+        rows=[grade(119,1,'示範課程乙(一)','必修',None),grade(119,1,'示範通識','通識','',),grade(119,1,'示範實驗','選修',1)]
+        text=brief.my_courses(self.config,self.workflow,run=lambda a:self.sis(a,rows))['text']
+        self.assertIn('• 示範課程乙(一)｜必修 學分未確認｜',text)
+        self.assertIn('• 示範通識｜通識 學分未確認｜',text)
+        self.assertIn('【119-1（修課中）】3 門，1 學分（2 門學分未確認）',text)
+        self.assertNotIn('0 學分',text)
 
     def test_empty_school_search_never_reads_like_no_courses(self):
         empty=json.dumps({'totalItemCount':0,'result':[]}).encode()
