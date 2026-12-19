@@ -156,6 +156,22 @@ class MyCoursesTests(unittest.TestCase):
         self.assertIn('【119-1（修課中）】3 門，1 學分（2 門學分未確認）',text)
         self.assertNotIn('0 學分',text)
 
+    def test_every_credit_missing_never_shows_zero(self):
+        rows=[grade(119,1,'示範課程乙(一)','必修',None),grade(119,1,'示範通識','通識','')]
+        text=brief.my_courses(self.config,self.workflow,run=lambda a:self.sis(a,rows))['text']
+        self.assertIn('【119-1（修課中）】2 門，學分未確認',text)
+        self.assertIn('共 1 個學期、2 門課、學分未確認（不含停修',text)
+        self.assertNotIn('0 學分',text)
+
+    def test_school_search_credit_missing_or_zero(self):
+        rows=[{'couCNa':'示範甲','tchCNa':'庚老師','credit':None},{'couCNa':'示範乙','tchCNa':'辛老師','credit':0},
+              {'couCNa':'示範丙','tchCNa':'壬老師','credit':2.0}]
+        hit=json.dumps({'totalItemCount':3,'result':rows},ensure_ascii=False).encode('utf-8')
+        text=brief.sis_query(self.config,self.workflow,'courses','示範',run=lambda argv:Done(0,hit))['text']
+        self.assertIn('• 示範甲｜庚老師｜學分未確認',text)
+        self.assertIn('• 示範乙｜辛老師｜0 學分',text)
+        self.assertIn('• 示範丙｜壬老師｜2 學分',text)
+
     def test_empty_school_search_never_reads_like_no_courses(self):
         empty=json.dumps({'totalItemCount':0,'result':[]}).encode()
         out=brief.sis_query(self.config,self.workflow,'courses','不存在的課',run=lambda argv:Done(0,empty))

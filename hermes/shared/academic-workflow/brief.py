@@ -1173,6 +1173,12 @@ def _credit_text(x):
     return '學分未確認' if c is None else _fmt(c)+' 學分'
 
 
+def _sum_text(total,unknown,count):
+    """A credit subtotal: 學分未確認 when no course in it has a known credit, never a bare 0."""
+    if count and unknown>=count:return '學分未確認'
+    return _fmt(total)+' 學分'+('（'+str(unknown)+' 門學分未確認）' if unknown else '')
+
+
 def _fmt(n):
     return str(int(n)) if n==int(n) else str(n)
 
@@ -1208,7 +1214,7 @@ def my_courses(config,workflow,query='',*,run=None,now=None):
             tag='%d-%d'%t+('（修課中）' if '%d-%d'%t==newest and any('未評定' in str(r.get('scoreDisplay') or '') for r in items) else '')
             lines.append('')
             gone=len(items)-len(taking)
-            lines.append('【'+tag+'】'+str(len(taking))+' 門，'+_fmt(credit)+' 學分'+('（'+str(unknown)+' 門學分未確認）' if unknown else '')+('（另 '+str(gone)+' 門停修）' if gone else ''))
+            lines.append('【'+tag+'】'+str(len(taking))+' 門，'+_sum_text(credit,unknown,len(taking))+('（另 '+str(gone)+' 門停修）' if gone else ''))
             for r in items:
                 kind=clean(r.get('reqSelCNa'))
                 score=clean(r.get('scoreDisplay'))
@@ -1217,7 +1223,7 @@ def my_courses(config,workflow,query='',*,run=None,now=None):
                     slot=_match(slots,r['couCNa'])
                     if slot and slot.get('times'):lines.append('  '+'、'.join(slot['times'])+('｜'+slot['teacher'] if slot.get('teacher') else ''))
                 out.append(dict(term='%d-%d'%t,name=clean(r['couCNa']),kind=kind,credit=r.get('credit'),score=score))
-        lines.insert(1 if not stale else 2,'共 '+str(len(terms))+' 個學期、'+str(total)+' 門課、'+_fmt(total_credit)+' 學分'+('（'+str(total_unknown)+' 門學分未確認）' if total_unknown else '')+'（不含停修；學分是修課學分，不是已取得學分）')
+        lines.insert(1 if not stale else 2,'共 '+str(len(terms))+' 個學期、'+str(total)+' 門課、'+_sum_text(total_credit,total_unknown,total)+'（不含停修；學分是修課學分，不是已取得學分）')
         return dict(text='\n'.join(lines),term=newest,courses=out,source='sis',
             reply='一句結論後逐行照貼 text 全部學期，不要只挑這學期、不要刪課或改成績。')
     reason=(err or {}).get('text') or '學生資訊平台沒有回傳任何修課紀錄'
@@ -1276,7 +1282,7 @@ def sis_query(config,workflow,kind='',query='',*,run=None):
         lines=['🔎 查詢到 '+str(data.get('totalItemCount',len(rows)))+' 門課（顯示前 '+str(len(rows))+' 門）：']
         if first:lines.insert(0,'用「'+first+'」查無，改用「'+kw+'」查：')
         for c in rows:
-            lines.append('• '+str(c.get('couCNa') or '')+'｜'+str(c.get('tchCNa') or '')+'｜'+str(c.get('credit') or '')+'學分')
+            lines.append('• '+str(c.get('couCNa') or '')+'｜'+str(c.get('tchCNa') or '')+'｜'+_credit_text(c.get('credit')))
         return dict(text='\n'.join(lines),data=data)
     if k in {'leave','leaves','請假','缺曠'}:
         lst,err=_run_sis(config,['leave','list','--json'],run=run)
