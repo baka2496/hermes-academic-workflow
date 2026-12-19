@@ -1114,10 +1114,141 @@ def enrollment(config,workflow,query='',*,run=None):
         files=[path],reply='回覆時單獨一行寫 MEDIA:檔案路徑，檔案就會傳到 Telegram。')
 
 
+SEARCH_HEAD=r'^(?:請|幫我|我想|想|查一下|查詢|查|看看|這學期|本學期|下學期|學校|全校|有哪些|哪些|有什麼|有開的|開的)+'
+SEARCH_TAIL=r'(?:有哪些|哪些|有什麼|是什麼|有開嗎|有沒有開|的課|課|嗎|呢|？|\?|清單|列表)+$'
+MY_COURSES=r'我的|我修|修過|修了|修課清單|修課紀錄|修課記錄|歷年修課|我的課'
+
+
+def _course_key(name):
+    return str(name or '').replace('（','(').replace('）',')').replace(' ','').replace('　','')
+
+
+LEVEL_MARK=re.compile(r'\([一二三四五六七八九十上下0-9IVX]+\)$')
+
+
+def _bare_key(name):
+    """The name without a trailing level/part marker such as (一) or (二)."""
+    return LEVEL_MARK.sub('',_course_key(name))
+
+
+def _timetable(config,now=None):
+    slots={}
+    for s in calendar(config,'課表',now=now).get('courses') or []:
+        key=_course_key(s.get('name'))
+        if not key:continue
+        row=slots.setdefault(key,dict(times=[],teacher=clean(s.get('instructor'))))
+        when=(str(s.get('day') or '')+' '+str(s.get('time') or '')).strip()
+        if when and when not in row['times']:row['times'].append(when)
+    return slots
+
+
+def _match(slots,name):
+    key=_course_key(name)
+    if not key:return None
+    if key in slots:return slots[key]
+    # One side may leave the level marker off (微積分 vs 微積分(一)); two different markers are two
+    # courses (微積分(一) vs 微積分(二)), and a different word (普通物理 vs 普通物理實驗) never matches.
+    marked=bool(LEVEL_MARK.search(key))
+    bare=_bare_key(name)
+    hits=[v for k,v in slots.items() if _bare_key(k)==bare and not (marked and LEVEL_MARK.search(k))]
+    return hits[0] if len(hits)==1 else None
+
+
+DAY_ORDER={'週一':1,'週二':2,'週三':3,'週四':4,'週五':5,'週六':6,'週日':7}
+
+
+def _by_time(r):
+    return (0,DAY_ORDER.get(r['times'][0].split()[0],9),r['times'][0]) if r['times'] else (1,9,r['name'])
+
+
+def _credit(x):
+    """A credit value, or None when SIS left it empty or unreadable (shown as 未確認, never as 0)."""
+    if x is None or str(x).strip()=='':return None
+    try:return float(x)
+    except (TypeError,ValueError):return None
+
+
+def _credit_text(x):
+    c=_credit(x)
+    return '學分未確認' if c is None else _fmt(c)+' 學分'
+
+
+def _sum_text(total,unknown,count):
+    """A credit subtotal: 學分未確認 when no course in it has a known credit, never a bare 0."""
+    if count and unknown>=count:return '學分未確認'
+    return _fmt(total)+' 學分'+('（'+str(unknown)+' 門學分未確認）' if unknown else '')
+
+
+def _fmt(n):
+    return str(int(n)) if n==int(n) else str(n)
+
+
+def my_courses(config,workflow,query='',*,run=None,now=None):
+    """The owner's own courses from 學生資訊平台 (SIS grades lists every term the owner took).
+    12/19: "我的修課清單" was sent to the whole-school course search as a keyword and came back
+    empty; the owner wants every course taken, by term. Every term is always returned, newest first;
+    the newest term gets class times from the weekly timetable (not when SIS lags behind TronClass).
+    `query` is accepted for the caller's convenience and does not narrow the list. SIS unreadable or
+    empty → say so and fall back to TronClass + timetable, marked unconfirmed."""
+    data,err=_run_sis(config,['grades','--json'],run=run)
+    rows=[r for r in (data or []) if isinstance(r,dict) and r.get('couCNa') and r.get('couCNa')!='操行'] if not err and isinstance(data,list) else []
+    catalog=[c for c in (workflow.get_meta('catalog',[]) or []) if isinstance(c,dict) and c.get('name')]
+    sems=sorted({str(c.get('semester') or '') for c in catalog if c.get('semester')})
+    if rows:
+        def term(r):return (int(r.get('hy') or 0),int(r.get('htPeriod') or 0))
+        terms=sorted({term(r) for r in rows})
+        newest='%d-%d'%terms[-1]
+        # 12/19: asked again in a chat that had been about this term, the bot passed text=這學期 on its
+        # own and the owner got one term. Every term is always returned, newest first with class times.
+        slots=_timetable(config,now)
+        lines=['📘 我的修課紀錄（學生資訊平台）']
+        stale=bool(sems and sems[-1]>newest)
+        if stale:lines.append('⚠️ TronClass 已是 '+sems[-1]+'，學生資訊平台成績頁最新只到 '+newest+'，新學期的課未確認')
+        total=0;total_credit=0.0;total_unknown=0;out=[]
+        for t in reversed(terms):
+            items=[r for r in rows if term(r)==t]
+            taking=[r for r in items if '停修' not in str(r.get('scoreDisplay') or '')]
+            credit=sum(_credit(r.get('credit')) or 0 for r in taking)
+            unknown=sum(1 for r in taking if _credit(r.get('credit')) is None)
+            total+=len(taking);total_credit+=credit;total_unknown+=unknown
+            tag='%d-%d'%t+('（修課中）' if '%d-%d'%t==newest and any('未評定' in str(r.get('scoreDisplay') or '') for r in items) else '')
+            lines.append('')
+            gone=len(items)-len(taking)
+            lines.append('【'+tag+'】'+str(len(taking))+' 門，'+_sum_text(credit,unknown,len(taking))+('（另 '+str(gone)+' 門停修）' if gone else ''))
+            for r in items:
+                kind=clean(r.get('reqSelCNa'))
+                score=clean(r.get('scoreDisplay'))
+                lines.append('• '+clean(r['couCNa'])+'｜'+(kind+' ' if kind else '')+_credit_text(r.get('credit'))+'｜'+(score or '成績未確認'))
+                if '%d-%d'%t==newest and not stale and '停修' not in score:
+                    slot=_match(slots,r['couCNa'])
+                    if slot and slot.get('times'):lines.append('  '+'、'.join(slot['times'])+('｜'+slot['teacher'] if slot.get('teacher') else ''))
+                out.append(dict(term='%d-%d'%t,name=clean(r['couCNa']),kind=kind,credit=r.get('credit'),score=score))
+        lines.insert(1 if not stale else 2,'共 '+str(len(terms))+' 個學期、'+str(total)+' 門課、'+_sum_text(total_credit,total_unknown,total)+'（不含停修；學分是修課學分，不是已取得學分）')
+        return dict(text='\n'.join(lines),term=newest,courses=out,source='sis',
+            reply='一句結論後逐行照貼 text 全部學期，不要只挑這學期、不要刪課或改成績。')
+    reason=(err or {}).get('text') or '學生資訊平台沒有回傳任何修課紀錄'
+    if sems:catalog=[c for c in catalog if str(c.get('semester') or '')==sems[-1]]
+    if not catalog:
+        return dict(text=reason.strip()+'\n目前也讀不到 TronClass 課程清單，修課紀錄未確認。',courses=[],source='none')
+    slots=_timetable(config,now)
+    items=[]
+    for c in catalog:
+        slot=_match(slots,c['name']) or {}
+        items.append(dict(name=clean(c['name']),teacher=clean(c.get('teacher_name')) or slot.get('teacher',''),times=list(slot.get('times') or [])))
+    items.sort(key=_by_time)
+    lines=[reason.strip(),'只能先給 '+(sems[-1] if sems else '這學期')+' 的 TronClass 課程清單（未經學生資訊平台確認，可能含已停修的課；以前學期的課要等學生資訊平台恢復）：']
+    for x in items:
+        lines.append('• '+x['name']+('｜'+x['teacher'] if x['teacher'] else ''))
+        if x['times']:lines.append('  '+'、'.join(x['times']))
+    return dict(text='\n'.join(lines),courses=items,source='tronclass')
+
+
 def sis_query(config,workflow,kind='',query='',*,run=None):
     """Read-only queries against FJU SIS: registration status, courses/gen-edu search, leave list/stats."""
     k=str(kind or '').strip().lower()
     q=str(query or '').strip()
+    if k in {'mine','my','我的','修課'} or (k in {'courses','course','開課',''} and re.search(MY_COURSES,q)):
+        return my_courses(config,workflow,q,run=run)
     if k in {'registration','reg','註冊'}:
         data,err=_run_sis(config,['registration','--json'],run=run)
         if err:return err
@@ -1134,11 +1265,24 @@ def sis_query(config,workflow,kind='',query='',*,run=None):
         if kw and not gen:args+=['--keyword',kw]
         data,err=_run_sis(config,args,run=run)
         if err:return err
-        rows=(data.get('result') or [])[:10]
-        if not rows:return dict(text='查無符合條件的課程。',data=data)
+        rows=(data.get('result') or [])[:10];first=''
+        # A whole sentence sent as the keyword finds nothing (12/19 "我的修課清單"); retry with the
+        # filler words removed, and never let a bare "查無" read like the owner has no courses.
+        # Only question words at the start or end are trimmed: words inside a name stay (資料庫, 自我探索).
+        short=kw
+        while short:
+            trimmed=re.sub(SEARCH_TAIL,'',re.sub(SEARCH_HEAD,'',short)).strip()
+            if trimmed==short or not trimmed:break
+            short=trimmed
+        if not rows and short and short!=kw and '--keyword' in args:
+            data2,err2=_run_sis(config,args[:args.index('--keyword')+1]+[short]+args[args.index('--keyword')+2:],run=run)
+            if not err2 and (data2.get('result') or []):data,rows,first,kw=data2,(data2.get('result') or [])[:10],kw,short
+        if not rows:
+            return dict(text='全校開課查詢'+('用「'+kw+'」' if kw else '')+'查無課程。（這是全校開課查詢，不是本人修課；本人的課請用 key=mine）',data=data,hint='mine')
         lines=['🔎 查詢到 '+str(data.get('totalItemCount',len(rows)))+' 門課（顯示前 '+str(len(rows))+' 門）：']
+        if first:lines.insert(0,'用「'+first+'」查無，改用「'+kw+'」查：')
         for c in rows:
-            lines.append('• '+str(c.get('couCNa') or '')+'｜'+str(c.get('tchCNa') or '')+'｜'+str(c.get('credit') or '')+'學分')
+            lines.append('• '+str(c.get('couCNa') or '')+'｜'+str(c.get('tchCNa') or '')+'｜'+_credit_text(c.get('credit')))
         return dict(text='\n'.join(lines),data=data)
     if k in {'leave','leaves','請假','缺曠'}:
         lst,err=_run_sis(config,['leave','list','--json'],run=run)

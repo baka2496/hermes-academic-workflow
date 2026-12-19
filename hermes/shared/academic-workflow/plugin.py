@@ -45,12 +45,16 @@ COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼
              '照它回的 text 回覆；它只存草稿，一定要講「還沒正式繳交，請到 TronClass 按繳交作業」，絕不能說已繳交。'
              '要歷年成績單或學期數位成績單時用 action=transcript（text 可填指定學期或「不含排名」，不填則下載全部學期），'
              '要數位在學證明時用 action=enrollment（text 可填「英文」或學期），照它回的 files 每個檔案一行寫 MEDIA:路徑傳給本人；失敗就照實回報。'
-             '查當學期註冊狀況、全校開課／通識課程或請假紀錄統計時用 action=sis（key=registration|courses|leave，text=關鍵字）。'
+             '查當學期註冊狀況、全校開課／通識課程或請假紀錄統計時用 action=sis（key=registration|courses|leave，text=關鍵字）；問「我的修課清單」「我修過哪些課」「修課紀錄」時用 action=sis key=mine（從學生資訊平台讀本人修過的所有課，依學期列出必選修、學分、成績、停修，這學期附上課時間；照貼全部學期，不要只挑這學期）；這不是全校開課查詢，text 不要放整句話。'
              '要建立請假草稿時用 action=leave_draft（帶 begin_date、end_date、begin_section、end_section［可直接填時間如 15:40/17:30 或節次如 7/8］、leave_type、text=事由、files=證明圖片路徑），'
              '它只存暫存草稿並自動勾選該時段課程，絕不自動送出；回覆時列出假單編號、節次與已勾選課程，請本人回覆「確認送出」後再用 action=leave_confirm（key=假單編號）正式送出（絕不提供會 404 的 leaveListUpdate/編號 連結）。'
              '使用者要把信件或成績單／附件「存到 Gmail 草稿」時，一定要呼叫 action=mail_draft（帶 to=收件人Email、subject=主旨、text=內文、files=附件路徑）真正寫入 Gmail 草稿匣，'
              'mail_draft 會自動無損合併多個大 PDF，直接把 transcript 回傳的檔案路徑放進 files 即可，絕對不要開 terminal 自己合併 PDF 或自己上網爬 Email；'
              '絕不能只在聊天室打一段「【信件草稿】」就說已存到草稿；存完提醒本人打開 Gmail 草稿匣確認後再自行寄出。'
+             # 12/19: "我的修課清單" was sent to the whole-school course search as the keyword, came back
+             # empty, and the bot told the owner "查不到" without a second try.
+             '工具回「查無／查不到」時，先檢查是不是用錯查法（把本人整句話當關鍵字、該查本人資料卻查了全校、課名打錯），換對的 action／key 或改用短關鍵字再查一次；'
+             '換過還是沒有，才回本人查不到，並說清楚查了哪裡、用什麼查。'
              'brief、course、attachment、screenshot、transcript、enrollment、sis 這類查詢直接回覆，不需要 agent_preferences review 或 tool_describe。')
 # "傳題目給我": kanban_create failed, the bot still answered "已接單" and then searched files for
 # minutes, reading another profile's auth.json. Commander never needs credential files.
@@ -352,10 +356,10 @@ def register(ctx):
     # commander's Telegram toolsets leave 'skills' off; for a day the bot had no academic tool and told the
     # owner to use Vault for a password printed in the course handout. A plugin's own toolset is on by default.
     ctx.register_tool(name='academic_workflow',toolset=TOOLSET,schema={
-        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、開學公告索引、討論區、待辦、尚未開放作業與課程教材，含附件檔名；帶 text=關鍵字 可搜尋整學期全部舊公告（如成績比例、評分方式）；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX、文字檔或圖片（.jpg/.png 自動看圖辨識黑板／講義照）（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；members=某門課 TronClass 班級成員名單（key=課名，text=要找的姓名，可多個用空白或頓號分開；留空列全班），回姓名、學號、系級，同學學號／組員資料用它查；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
+        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、開學公告索引、討論區、待辦、尚未開放作業與課程教材，含附件檔名；帶 text=關鍵字 可搜尋整學期全部舊公告（如成績比例、評分方式）；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX、文字檔或圖片（.jpg/.png 自動看圖辨識黑板／講義照）（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；members=某門課 TronClass 班級成員名單（key=課名，text=要找的姓名，可多個用空白或頓號分開；留空列全班），回姓名、學號、系級，同學學號／組員資料用它查；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字；本人修過的所有課用 key=mine）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
             'action':{'type':'string','enum':['brief','course','calendar','attachment','read_attachment','screenshot','members','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
-            'key':{'type':'string','description':'course/attachment/read_attachment/screenshot/members/draft：課名；sis：registration|courses|leave；leave_confirm：本次對話剛建立的純數字假單編號'},
+            'key':{'type':'string','description':'course/attachment/read_attachment/screenshot/members/draft：課名；sis：registration|courses|leave|mine（mine=學生資訊平台上本人修過的所有課）；leave_confirm：本次對話剛建立的純數字假單編號'},
             'files':{'type':'array','items':{'type':'string'},'description':'draft/leave_draft/mail_draft：要附加的本機檔案路徑'},
             'text':{'type':'string','description':'members：要找的姓名（多個用空白或頓號分開，留空列全班）；capture：原文；attachment/read_attachment/screenshot：作業、公告、附件或頁面名稱；transcript/enrollment：學期或版本；sis：搜尋關鍵字；leave_draft：請假事由；mail_draft：信件內文'},
             'query':{'type':'string','description':'read_attachment：要在 PDF／文件裡搜尋的關鍵字（如學號、姓名、序號）'},
