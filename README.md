@@ -1,8 +1,26 @@
-# Hermes 學業總指揮官
+# Hermes 學業總指揮官（Hermes Academic Workflow）
 
-學業助理把 TronClass、Gmail 和使用者交代的學業事項整理成同一份待辦。協調器在 Hermes 的 `command-center` 看板派發準備卡，驗證產物後可透過 Telegram 送出摘要和附件。本人仍負責學習、出席、考試和正式繳交。
+![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
+![Hermes Agent](https://img.shields.io/badge/Hermes_Agent-0.23.0-6366F1)
+![MCP](https://img.shields.io/badge/MCP-TronClass_%2B_SIS-10B981)
+![Telegram Bot](https://img.shields.io/badge/Telegram-每日摘要與期限提醒-26A5E4?logo=telegram&logoColor=white)
 
-儲存庫收錄協調器、來源讀取程式、Hermes 外掛、學業技能和測試。帳號憑證、課務資料、郵件、工作卡、通知收據及資料庫由本機管理。
+> **把 TronClass 課程公告、Gmail 老師信件、輔大學生資訊平台與你交代的事項整合成單一課業中樞，自動整理待辦、準備學習材料並透過 Telegram 提醒期限。**
+
+![Hermes 學業總指揮官系統運作總覽](docs/overview.png)
+
+## 這個專案在解決什麼問題？
+
+大學課業資訊散落在 TronClass、學校信箱、學生資訊系統與各種群組裡，一忙起來很容易漏掉作業截止日或沒帶講義。這套工作流由兩個 Hermes 角色分工協作：
+
+| 核心能力 | 實際怎麼運作 |
+| --- | --- |
+| **多來源自動彙整** | 每 30 分鐘同步 TronClass 與 Gmail 相關郵件，寫入本機共用的 `academic.db` 待辦清單。 |
+| **背景準備＋獨立驗證** | 每 5 分鐘巡檢待辦，透過 `command-center` 看板派工下載題目講義與整理草稿，通過獨立驗證後才交付。 |
+| **Telegram 即時問答與提醒** | 每天固定推播近期事項摘要，並在截止前 **24 小時與 6 小時**各提醒一次；也能隨時私聊查成績單、在學證明、開課與建立請假草稿。 |
+| **清楚的安全邊界** | 登入權杖存於 Windows 認證管理員（不存明文密碼）；**學習、出席、考試、正式繳交作業與送出假單一律由本人確認操作**。 |
+
+儲存庫僅收錄協調器、來源讀取程式、Hermes 外掛、學業技能與測試；帳號憑證、課務資料、郵件、工作卡與資料庫全數由本機管理。
 
 ## 整體工作流
 
