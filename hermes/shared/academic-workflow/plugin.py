@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict
 from threading import RLock
 from importlib import import_module
-from workflow import digest
+from workflow import digest,iso
 from academic import load,status,submit
 _LOG=logging.getLogger(__name__)
 from native import NativeTasks
@@ -37,6 +37,7 @@ COURSE_RULE=('問某門課的上課地點、教室、公告、老師說了什麼
              '要題目、講義、附件或檔案時用 action=attachment、key=課名、text=作業或公告名稱，'
              '照它回的 files 每個檔案一行寫 MEDIA:路徑傳給本人，直接傳檔；工具回錯誤就照實說失敗，不要說已接單或另派別人。'
              '要查附件 PDF／DOCX／圖片（.jpg/.png 黑板或講義照）裡面的特定資訊（例如點名表序號、分組名單、評分標準、成績比例）時，用 action=read_attachment（key=課名，text=附件或貼文名稱，query=學號或關鍵字）直接讀出內容回答本人。'
+             '問本人自己的序號、座位、組別、點名或成績時不要反問姓名或學號：action=course 帶 text=序號（或座位、分組、成績）會回「👤 本人」和名單上那一行，照它回答；沒有那一行才用 read_attachment、query=本人學號再查。'
              '要看 TronClass 作業、公告、討論區或課程頁面（成績頁、測驗頁、教材頁、點名頁）的截圖時，直接呼叫 action=screenshot（key=課名，text=作業／公告／頁面名稱），'
              '照它回的 files 單獨一行寫 MEDIA:路徑 直接傳圖給本人；不要說做不到或另派專員。'
              # 11/18 smoke test: a pre-send agent_preferences review on every lookup made one answer take 60 s.
@@ -153,6 +154,32 @@ def course_prefetch(workflow,text):
     return out
 
 
+
+
+def register_buttons(ctx,config,workflow):
+    """Answer taps on 做完了／不用管／晚點提醒. The scheduler adds buttons only while this mark is set, so a
+    Hermes version without button support gets plain cards instead of dead buttons."""
+    import buttons
+    from publisher import TelegramTransport
+    transport=TelegramTransport(config)
+    def on_button(tap):
+        try:
+            if str(tap.chat_id)!=transport.credentials()[1]:return '這個按鈕只給本人用。'
+            text,markup=buttons.press(workflow,tap.payload,now=iso())
+        except Exception as exc:
+            _LOG.warning('academic button failed: %s: %s',type(exc).__name__,exc)
+            return '沒有記下來，請再按一次。'
+        # The mark is stored already; a keyboard that could not be redrawn must not read as a failure.
+        try:
+            if markup is not None and tap.message_id:transport.edit_buttons(tap.message_id,markup)
+        except Exception as exc:_LOG.warning('academic keyboard not updated: %s: %s',type(exc).__name__,exc)
+        return text or None
+    ready=False
+    if hasattr(ctx,'register_sdk_button'):
+        try:ctx.register_sdk_button(buttons.PREFIX,on_button);ready=True
+        except Exception as exc:_LOG.warning('academic buttons unavailable: %s: %s',type(exc).__name__,exc)
+    if ready:workflow.set_meta('buttons_ready',True)
+    else:workflow.delete_meta('buttons_ready')
 
 
 def current_tool_identity():
@@ -376,6 +403,7 @@ def register(ctx):
         'parameters':{'type':'object','required':['path'],'properties':{
             'path':{'type':'string','description':'圖片路徑（訊息裡 Image attached at: 或 image_url: 後面的路徑）'},
             'question':{'type':'string','description':'本人想從圖裡知道什麼'}}}},handler=view_image)
+    register_buttons(ctx,config,workflow)
     ctx.register_hook('pre_llm_call',pre_llm_call)
     ctx.register_hook('pre_tool_call',pre_tool_call)
     ctx.register_hook('post_llm_call',post_llm_call)

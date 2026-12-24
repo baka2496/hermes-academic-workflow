@@ -101,11 +101,17 @@ def tick(config,workflow,*,collect=False):
         result=dict(state='ok',at=iso(),sis_keepalive=sis_state,attachment_index=indexed,interpretation=interpreted,recovery=recovered,reconciled=reconciled,dispatched=dispatched,agenda_path=str(export))
         # Publishing is enabled only after installation and isolated contract verification.
         if config.get('delivery_enabled'):
-            from publisher import prepare_digest,prepare_health,TelegramTransport
+            from publisher import prepare_digest,prepare_evening,prepare_health,TelegramTransport
+            # First: it covers tomorrow's exams and deadlines, so the digest does not repeat them minutes later.
+            evening_error=None
+            try:result['evening']=prepare_evening(workflow,config)
+            except Exception as exc:evening_error=exc;result['evening']={'state':'failed','error':type(exc).__name__}
             result['digest']=prepare_digest(workflow,config,native=native)
             result['health']=prepare_health(workflow,config,recovery=recovered)
             result['publication']=workflow.publish(TelegramTransport(config),kinds={'digest','health'},limit=2)
         workflow.set_meta('last_tick',result)
+        # Today's card and alerts went out first; the failure still counts and is reported like any other.
+        if config.get('delivery_enabled') and evening_error:raise evening_error
         return result
 
 
@@ -234,6 +240,13 @@ def doctor(config,workflow,*,probe=True):
     for source in workflow.sources():
         if source['scope']=='collector' or source['source']=='mail:gmail':
             check('source:'+source['source']+':'+source['scope'],source['complete'],'來源錯誤：'+','.join(map(str,source['errors'])),required=False)
+    # The evening message lists tomorrow's classes; without this a missing or finished timetable is just silence.
+    import brief,focus
+    timetable=brief.calendar(config,'')
+    today=datetime.fromisoformat(iso()).date()
+    check('timetable',not timetable.get('error') and any(focus.meets(c,today+timedelta(days=n)) for c in timetable.get('courses') or [] for n in range(60)),
+        '接下來 60 天的課表讀不到課，前一晚的「明天的安排」不會列上課；更新 shared/annual-schedule/calendar.json 的新學期課表',required=False)
+    check('card_buttons',workflow.get_meta('buttons_ready'),'卡片下面還沒有「做完了」等按鈕；執行 hermes gateway restart 讓機器人載入新版外掛',required=False)
     check('delivery_enabled',config.get('delivery_enabled'),'Telegram 送達尚未啟用；確認 telegram-test 成功後把 delivery_enabled 改為 true',required=False)
     problem=delivery_problem(workflow)
     if config.get('delivery_enabled'):

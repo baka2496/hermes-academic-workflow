@@ -75,13 +75,16 @@ def build_card_html(spec):
                 conflict_label = str(item.get('conflict_label') or '日期矛盾')
                 pills.append(f'<span class="pill pill-danger">{escape(conflict_label)}</span>')
             elif tentative:
-                pills.append('<span class="pill pill-warn">待核對</span>')
+                pills.append(f'<span class="pill pill-warn">{escape(str(item.get("tentative_label") or "待核對"))}</span>')
             if countdown:
                 pills.append(f'<span class="pill" style="{_badge_style(item_kind)}">{escape(countdown)}</span>')
             pills_html = ''.join(pills)
 
             course_html = f'<span class="course">{escape(course)}</span>' if course else '<span class="course course-muted">學業</span>'
             due_html = f'<div class="due">{escape(due_text)}</div>' if due_text else ''
+            place = str(item.get('place') or '').strip()
+            if place:
+                due_html += f'<div class="place">📍 {escape(place)}</div>'
             rows.append(
                 f'<div class="item" style="border-left-color:{border_color};">'
                 f'<div class="item-top">{course_html}<div class="pills">{pills_html}</div></div>'
@@ -266,6 +269,13 @@ def build_card_html(spec):
     margin-top: 4px;
     font-size: 13.5px;
     color: #94a3b8;
+  }}
+  .place {{
+    margin-top: 5px;
+    font-size: 15px;
+    font-weight: 700;
+    color: #e2e8f0;
+    word-break: break-word;
   }}
   .empty {{
     text-align: center;

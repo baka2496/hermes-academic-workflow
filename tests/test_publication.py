@@ -60,10 +60,12 @@ class DigestTests(unittest.TestCase):
         # Existing verified preparation is from an earlier revision; urgent deadlines still
         # belong to the source agenda, while stale preparation must never be attached.
         workflow.set_meta('first_preparation_verified',True)
-        result=prepare_digest(workflow,{'daily_hour':8},native=native,now='2026-11-09T06:30:00+08:00')
+        # Due at noon: the 6-hour reminder waits until 07:00 instead of ringing at 06:00.
+        self.assertEqual(prepare_digest(workflow,{'daily_hour':8},native=native,now='2026-11-09T06:30:00+08:00')['state'],'waiting_daily_window')
+        result=prepare_digest(workflow,{'daily_hour':8},native=native,now='2026-11-09T07:00:00+08:00')
         self.assertEqual(result['state'],'prepared')
-        workflow.publish(transport,now='2026-11-09T06:30:00+08:00',kinds={'digest'})
-        for clock in ['2026-11-09T06:35:00+08:00','2026-11-09T07:30:00+08:00','2026-11-09T08:00:00+08:00']:
+        workflow.publish(transport,now='2026-11-09T07:00:00+08:00',kinds={'digest'})
+        for clock in ['2026-11-09T07:05:00+08:00','2026-11-09T07:30:00+08:00','2026-11-09T08:00:00+08:00']:
             prepare_digest(workflow,{'daily_hour':8},native=native,now=clock)
             workflow.publish(transport,now=clock,kinds={'digest'})
         self.assertEqual(len(transport.texts),1)

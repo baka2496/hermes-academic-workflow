@@ -19,7 +19,7 @@ University coursework is scattered across LMS announcements (TronClass), profess
 | --- | --- |
 | **Multi-Source Sync** | Syncs TronClass announcements/assignments and filtered Gmail threads every 30 minutes into a shared local SQLite queue (`academic.db`). |
 | **Background Prep + Independent Verification** | Polls every 5 minutes, dispatches preparation cards on the `command-center` Kanban board to fetch handouts and draft study notes, and delivers only independently verified outputs. |
-| **Telegram Q&A & Deadline Alerts** | Sends a daily digest plus automatic **24-hour and 6-hour deadline reminders**. Supports instant Telegram queries for transcripts, enrollment certificates, course searches, and leave drafts via `FJU-SIS-MCP`. |
+| **Telegram Q&A & Deadline Alerts** | Sends a daily digest, an **evening preview of tomorrow's exams, rooms and classes**, and reminders the day before and within **6 hours** of a deadline. Cards carry Done / Dismiss / Remind-later buttons. Supports instant Telegram queries for transcripts, enrollment certificates, course searches, and leave drafts via `FJU-SIS-MCP`. |
 | **Clear Human-in-the-Loop Boundary** | Session tokens stay in Windows Credential Manager (never plaintext passwords). **Studying, attendance, exams, final assignment submissions, and formal leave confirmations always remain human-operated.** |
 
 This repository contains only the coordinator, source collectors, Hermes plugins, academic skills, and tests. Credentials, coursework records, emails, Kanban cards, notification receipts, and databases remain strictly local.
@@ -136,7 +136,11 @@ Alternatively, run `install.py --create-cron` after configuring `runtime_python`
 | --- | --- |
 | **Daily Digest** | Sent after `daily_hour`, listing the next `digest_items` (default 5) with time remaining and verified study summaries. |
 | **Late-Verified Materials** | Sent as follow-ups before `followup_until_hour` (default 22:00), capped at `max_followups_per_day`. |
-| **24h / 6h Deadlines** | Reminds once per window even if initial background prep is not yet verified. |
+| **Due Tomorrow / Within 6h** | The daily digest is the day-before reminder; afterwards only new or moved deadlines trigger another one, plus one within 6 hours. Dates read from an announcement (marked "to be checked") count too, and an exam with a date but no time counts for the whole day. Nothing rings before `wake_hour` (default 07:00) unless the deadline is around that hour and was never announced. |
+| **Repeated Exam Notices** | Merged into one line (including the Gmail copy) with the room printed in the notice; if none is printed, the card says so and shows the usual classroom. |
+| **Evening Preview** | After `evening_hour` (default 21:00): tomorrow's exams, classes, deadlines or day off. Classes nobody announced for exam week are marked unconfirmed; an empty day sends nothing. Set `evening_brief: false` to turn it off. |
+| **Card Buttons** | Done, Dismiss and Remind later change local records only, never TronClass, and can be undone. Without button support in Hermes, cards are sent without them. |
+| **Night** | A successful automatic restart is not announced; failed restarts, scheduler crashes and lost Hermes features wait for daytime. |
 | **Definite Telegram Failure** | Releases the daily digest slot and retries at 30m, 1h, 2h, 4h, and 6h backoff. Uncertain response drops are not resent to prevent duplicates. |
 | **Source / Verification / Auth Stalls** | Sends an actionable daytime health alert after `health_alert_after_minutes` (default 120m) and a recovery notice once resolved. |
 | **Repeated Cron Failures** | Alerts via Telegram after `scheduler_alert_after_failures` consecutive failures (throttled to once per 12h) plus a recovery notice. |
