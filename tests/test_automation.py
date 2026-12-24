@@ -1,3 +1,4 @@
+from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from unittest.mock import patch
 import importlib.util
@@ -281,6 +282,30 @@ class PhoneDisplayTests(unittest.TestCase):
         (bot/'cron/jobs.json').write_text(js.dumps({'jobs':jobs},ensure_ascii=False),encoding='utf-8-sig')
         self.assertEqual(academic.table_instructions(root),['profiles/mail/skills/email/x/SKILL.md','profiles/mail/cron/on'])
 
+    def test_doctor_flags_schedules_that_message_when_there_is_nothing(self):
+        import academic,json as js
+        root=fixture_root();bot=root/'profiles/mail'
+        (bot/'skills/email/x').mkdir(parents=True);(bot/'cron').mkdir()
+        (bot/'.env').write_text('TELEGRAM_BOT_TOKEN=x\n',encoding='utf-8')
+        (bot/'skills/email/x/SKILL.md').write_text('已連線的信箱都檢查成功且沒有待決策項目時，每日排程輸出 `[SILENT]`。',encoding='utf-8')
+        # The real rule that never let the bot stay silent while Outlook was not authorized, and its replacement.
+        old='兩個信箱都完成檢查且沒有待決策來信時，輸出 [SILENT]。'
+        new='已授權的信箱檢查成功且沒有待決策來信時，只輸出 [SILENT]。已授權的信箱讀取失敗時仍要通知。'
+        replies={ # the first is the message actually sent on 2026-12-21
+            'nothing':(new,'Gmail 最新一批未見需處理來信；Outlook 尚未授權，未檢查。'),
+            'silent':(new,'[SILENT]'),'none':(new,'NO_REPLY'),
+            'item':(new,'有 1 件要看，其他沒有待回覆來信。\n測試寄件人 確認報名資料｜1/15 前'),
+            'failed':(new,'Gmail 讀取失敗，今天沒有檢查信件。'),
+            'talks':('每天問候','今天沒有待處理事項。'), # no silent rule: it is meant to speak every day
+            'rule':(old,'[SILENT]')}
+        for job,(_,reply) in replies.items():
+            folder=bot/'cron/output'/job;folder.mkdir(parents=True)
+            (folder/'2026-12-20_08-00-00.md').write_text('p [SILENT]\n\n## Response\n\n目前沒有需要你決定的來信。\n',encoding='utf-8')
+            (folder/'2026-12-21_08-00-00.md').write_text('p [SILENT]\n\n## Response\n\n'+reply+'\n',encoding='utf-8')
+        jobs=[dict(id=job,enabled=True,prompt=prompt) for job,(prompt,_) in replies.items()]+[dict(id='off',enabled=False,prompt=old),dict(id='new',enabled=True,prompt=new)]
+        (bot/'cron/jobs.json').write_text(js.dumps({'jobs':jobs},ensure_ascii=False),encoding='utf-8')
+        self.assertEqual(academic.noisy_when_quiet(root),['profiles/mail/cron/rule','profiles/mail/cron/output/nothing/2026-12-21_08-00-00.md'])
+
 
 class PreparationOffTests(unittest.TestCase):
     def test_digest_and_overview_never_mention_materials_when_off(self):
@@ -298,8 +323,10 @@ class PreparationOffTests(unittest.TestCase):
 
     def test_tick_opens_no_cards_when_off(self):
         import academic,contextlib,types
+        # tick() uses the real clock, so a fixed date would expire and fail on its own.
+        due=(datetime.now(timezone(timedelta(hours=8)))+timedelta(days=7)).isoformat()
         workflow=AcademicWorkflow(fixture_root())
-        workflow.ingest('tronclass','homework',[dict(id='h1',kind='homework',title='習題',due_at='2026-12-01T23:59:00+08:00',submitted=False)],complete=True)
+        workflow.ingest('tronclass','homework',[dict(id='h1',kind='homework',title='習題',due_at=due,submitted=False)],complete=True)
         workflow.set_meta('last_collection_at','2099-01-01T00:00:00+08:00')
         native=NativeTasks()
         estop=types.ModuleType('agent.estop');estop.is_engaged=lambda:False
