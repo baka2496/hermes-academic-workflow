@@ -120,6 +120,32 @@ def asks_for_table(text):
     return any(not re.search(NEGATION,text[max(0,m.start()-12):m.end()]) for m in re.finditer(TABLE_INSTRUCTION,text))
 
 
+def read_text(path):
+    try:return path.read_text(encoding='utf-8-sig')
+    except OSError:return ''
+
+
+def telegram_bots(root):
+    return sorted(p for p in Path(root).glob('profiles/*')
+        if any(line.startswith('TELEGRAM_BOT_TOKEN=') for line in read_text(p/'.env').splitlines()))
+
+
+def scheduled_jobs(profile):
+    try:jobs=json.loads(read_text(profile/'cron/jobs.json') or '[]')
+    except ValueError:jobs=[]
+    if isinstance(jobs,dict):jobs=jobs.get('jobs',[])
+    return [j for j in jobs if isinstance(j,dict) and j.get('enabled',True)]
+
+
+def bot_texts(root):
+    """(name, text) of every instruction a Telegram bot follows: SOUL.md, skills, schedule prompts."""
+    root=Path(root);texts=[]
+    for profile in telegram_bots(root):
+        texts+=[(f.relative_to(root).as_posix(),read_text(f)) for f in [profile/'SOUL.md']+sorted(profile.glob('skills/**/SKILL.md'))]
+        texts+=[(profile.relative_to(root).as_posix()+'/cron/'+str(j.get('id')),j.get('prompt') or '') for j in scheduled_jobs(profile)]
+    return texts
+
+
 def table_instructions(root):
     """Instructions that make a Telegram bot answer with tables (unreadable on a phone).
 
@@ -127,22 +153,31 @@ def table_instructions(root):
     bot, its SOUL.md, its skills and its scheduled-job prompts (a schedule prompt can carry its
     own format rule, as the Mail Assistant's morning digest did)."""
     root=Path(root)
-    def telegram_bot(profile):
-        try:return any(line.startswith('TELEGRAM_BOT_TOKEN=') for line in (profile/'.env').read_text(encoding='utf-8').splitlines())
-        except OSError:return False
-    def read(path):
-        try:return path.read_text(encoding='utf-8-sig')
-        except OSError:return ''
-    found=[]
-    texts=[('SOUL.md',read(root/'SOUL.md'))]
-    for profile in sorted(p for p in root.glob('profiles/*') if telegram_bot(p)):
-        texts+=[(f.relative_to(root).as_posix(),read(f)) for f in [profile/'SOUL.md']+sorted(profile.glob('skills/**/SKILL.md'))]
-        try:jobs=json.loads(read(profile/'cron/jobs.json') or '[]')
-        except ValueError:jobs=[]
-        if isinstance(jobs,dict):jobs=jobs.get('jobs',[])
-        texts+=[(profile.relative_to(root).as_posix()+'/cron/'+str(j.get('id')),j.get('prompt') or '') for j in jobs
-            if isinstance(j,dict) and j.get('enabled',True)]
-    return [name for name,text in texts if asks_for_table(text)]
+    return [name for name,text in [('SOUL.md',read_text(root/'SOUL.md'))]+bot_texts(root) if asks_for_table(text)]
+
+
+# "Stay silent once both mailboxes were checked" never applies while one mailbox is not authorized,
+# so the Mail Assistant sent a message just to say there was nothing (2026-12-21).
+SILENT_NEEDS_EVERY_MAILBOX=r'(?:兩個|所有|全部)信箱都[^。\n]*\[SILENT\]'
+NOTHING_TO_REPORT=r'(?:沒有|未見|未發現|並無)[^。；\n｜]{0,8}(?:需|待)[^。；\n｜]{0,8}(?:來信|信件|郵件|處理|決定|決策|事項|回覆)'
+
+
+def noisy_when_quiet(root):
+    """Schedules that message the owner although there is nothing to report.
+
+    Two signs: an instruction that allows [SILENT] only when every mailbox was checked, and a
+    latest run that delivered "nothing to handle" (no "寄件者 事項｜日期" line) instead of [SILENT]."""
+    import re
+    root=Path(root)
+    found=[name for name,text in bot_texts(root) if re.search(SILENT_NEEDS_EVERY_MAILBOX,text)]
+    for profile in telegram_bots(root):
+        for job in scheduled_jobs(profile):
+            if '[SILENT]' not in (job.get('prompt') or ''):continue
+            runs=sorted((profile/'cron/output'/str(job.get('id'))).glob('*.md'))
+            reply=read_text(runs[-1]).rpartition('\n## Response')[2] if runs else ''
+            if re.search(NOTHING_TO_REPORT,reply) and '｜' not in reply and '[SILENT]' not in reply:
+                found.append(runs[-1].relative_to(root).as_posix())
+    return found
 
 
 def delivery_problem(workflow,*,now=None,hours=48):
@@ -185,6 +220,8 @@ def doctor(config,workflow,*,probe=True):
         if profile=='commander':check('cron_timeout','script_timeout_seconds' in text,'在 commander config.yaml 設定 cron.script_timeout_seconds: 1500',required=False)
     for soul in table_instructions(root):
         check('phone_format:'+soul,False,soul+' 要求 Telegram 用表格或程式碼區塊；手機上會折行變亂，改成每項一行的短條列',required=False)
+    for name in noisy_when_quiet(root):
+        check('quiet_when_nothing:'+name,False,name+' 沒有事情也會傳 Telegram 訊息；改成「已授權的信箱檢查成功且沒有待決策來信時，只輸出 [SILENT]」',required=False)
     try:
         subprocess.run([config['runtime_python'],'-c','import pydantic,openai,jiter,psutil'],check=True,capture_output=True,timeout=60,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         check('runtime_modules',True)
