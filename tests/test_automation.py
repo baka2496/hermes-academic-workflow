@@ -164,8 +164,8 @@ class HealthTests(unittest.TestCase):
         workflow=AcademicWorkflow(fixture_root());config={'delivery_enabled':True};transport=sent_ok()
         states=[scheduler_outcome(workflow,config,ok=False,error_type='KeyError',now='2026-11-09T09:0'+str(n)+':00+08:00',transport=transport)['state'] for n in range(5)]
         self.assertEqual(states,['counted','counted','alert_sent','already_alerted','already_alerted'])
-        self.assertEqual(scheduler_outcome(workflow,config,ok=True,transport=transport)['state'],'recovery_sent')
-        self.assertEqual(scheduler_outcome(workflow,config,ok=True,transport=transport)['state'],'ok')
+        self.assertEqual(scheduler_outcome(workflow,config,ok=True,now='2026-11-09T10:00:00+08:00',transport=transport)['state'],'recovery_sent')
+        self.assertEqual(scheduler_outcome(workflow,config,ok=True,now='2026-11-09T10:05:00+08:00',transport=transport)['state'],'ok')
         self.assertEqual(len(transport.texts),2)
 
 
@@ -924,7 +924,7 @@ class ClearDigestTests(unittest.TestCase):
         _,_,text=self.sent([('tronclass','exam',[exam],True)],'2026-11-16T12:04:00+08:00')
         self.assertIn('中華服飾設計｜1116第六次考試',text)
         self.assertIn('今天 15:40（還有 3 小時）',text)
-        self.assertIn('24 小時內',text)
+        self.assertIn('⏰ 今天、明天',text)
         for line in text.splitlines():self.assertLessEqual(phone_width(line),PhoneDisplayTests.PHONE_LINE,line)
 
     def test_passed_guessed_dates_are_left_out_and_unsure_dates_say_so(self):
@@ -1065,15 +1065,14 @@ class StaleGatewayTests(unittest.TestCase):
         transport=sent_ok();workflow.publish(transport,now='2026-11-28T16:40:00+08:00',kinds={'health'})
         self.assertIn('自動重啟 3 次',transport.texts[0]);self.assertIn('不要加 -p',transport.texts[0])
 
-    def test_a_restart_that_worked_is_reported_once_in_one_line(self):
+    def test_a_restart_that_worked_says_nothing(self):
+        # It used to ring at 03:55, 04:00 and 06:45 only to say that nothing was wrong.
         workflow=AcademicWorkflow(fixture_root());config={'daily_hour':8}
-        health=lambda t,g:prepare_health(workflow,config,now='2026-11-28T'+t+':00+08:00',gateways=g,restart=lambda c:None)
-        health('16:00',['old']);self.assertEqual(health('16:05',[])['state'],'prepared')
-        transport=sent_ok();workflow.publish(transport,now='2026-11-28T16:05:00+08:00',kinds={'health'})
-        self.assertEqual(len(transport.texts),1);self.assertIn('已自動重啟到新版',transport.texts[0])
-        health('16:10',[])
-        transport=sent_ok();workflow.publish(transport,now='2026-11-28T16:10:00+08:00',kinds={'health'})
-        self.assertEqual(transport.texts,[])
+        for t,gateways in (('03:50',['old']),('03:55',[]),('08:00',[]),('16:10',[])):
+            prepare_health(workflow,config,now='2026-11-28T'+t+':00+08:00',gateways=gateways,restart=lambda c:None)
+            transport=sent_ok();workflow.publish(transport,now='2026-11-28T'+t+':00+08:00',kinds={'health'})
+            self.assertEqual(transport.texts,[],t)
+        self.assertIsNone(workflow.get_meta('gateway_restart_pending'))
 
     def test_manual_fix_after_giving_up_or_a_failed_launch_is_not_called_automatic(self):
         # Review 11/28: the pending mark survived giving up, so a later manual restart read as automatic.
@@ -1106,7 +1105,7 @@ class StaleGatewayTests(unittest.TestCase):
         _,_,texts=self.manual_fix_after([True,False])
         self.assertFalse(any('自動重啟到新版' in t for t in texts),texts)
         _,_,texts=self.manual_fix_after([True])
-        self.assertTrue(any('自動重啟到新版（試了 1 次）' in t for t in texts),texts) # control: a good launch is credited
+        self.assertEqual(texts,[]) # a good launch is not announced either
 
     def test_switching_gateway_checks_off_is_not_reported_as_a_restart(self):
         workflow=AcademicWorkflow(fixture_root());config={'daily_hour':8}

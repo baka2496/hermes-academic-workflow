@@ -75,9 +75,11 @@ def width(text):
 PHONE_LINE=21 # characters per line in the owner's iPhone Telegram
 
 
-def academic(workflow,clock,days):
+def academic(workflow,clock,days,slots=None):
+    import focus
     shown,later,undated,overdue=[],0,0,[]
-    for item in workflow.agenda(now=clock.isoformat()):
+    tomorrow=clock.date()+timedelta(days=1)
+    for item in focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock):
         if item.get('human_state')!='open':
             if item.get('human_state')=='overdue' and item.get('due_at'):overdue.append(item)
             continue
@@ -92,11 +94,13 @@ def academic(workflow,clock,days):
         hours=(shown_due-clock).total_seconds()/3600
         # Never guess a countdown or overdue status when the date is unverified or conflicting.
         is_overdue=bool(not tentative and hours<=0)
+        near=not conflict and hours>0 and focus.due_day(item)<=tomorrow
+        shown_when=focus.when_text(item,clock).replace(' ','') if item.get('all_day') else when(due,clock)
         cd='' if tentative else ('已過期' if is_overdue else ('還有 '+str(max(1,int(hours)))+' 小時') if hours<24 else ('還有 '+str(int(hours//24))+' 天'))
         # Same rule as the overview table: a date read out of an announcement still needs checking.
         shown.append(dict(due=due,course=course,title=title,name=(course+' ' if course else '')+title,
-            when=when(due,clock),countdown=cd,overdue=is_overdue,urgent=bool(not tentative and 0<hours<=24),
-            tentative=tentative,conflict=conflict))
+            when=shown_when,countdown=cd,overdue=is_overdue,urgent=bool(near),
+            tentative=tentative,conflict=conflict,place=focus.place_text(item)))
     return sorted(shown,key=lambda x:x['due']),later,undated
 
 
@@ -141,13 +145,13 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
         hours=((due-timedelta(minutes=1) if due and due.strftime('%H:%M')=='00:00' else due)-clock).total_seconds()/3600 if due else 999
         kind='overdue' if sec_kind=='overdue' else ('urgent' if sec_kind=='urgent' else ('upcoming' if hours<=days*24 else 'later'))
         return dict(course=x.get('course',''),title=x.get('title') or x.get('name',''),
-            due_text=x.get('when',''),countdown=x.get('countdown',''),
+            due_text=x.get('when',''),countdown=x.get('countdown',''),place=x.get('place',''),
             tentative=bool(x.get('tentative')),conflict=bool(x.get('conflict')),kind=kind)
     sections=[]
     if overdue:
         sections.append(dict(kind='overdue',label='已過期・還沒完成',items=[_row(x,'overdue') for x in overdue]))
     if urgent:
-        sections.append(dict(kind='urgent',label='24 小時內截止',items=[_row(x,'urgent') for x in urgent]))
+        sections.append(dict(kind='urgent',label='今天、明天',items=[_row(x,'urgent') for x in urgent]))
     if upcoming:
         sections.append(dict(kind='upcoming',label=str(days)+' 天內待辦',items=[_row(x,'upcoming') for x in upcoming]))
     if trips_enabled:
@@ -185,12 +189,13 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
 
 def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
     clock=datetime.fromisoformat(now) if now else datetime.now().astimezone()
-    items,later,undated=academic(workflow,clock,days)
+    items,later,undated=academic(workflow,clock,days,slots=calendar(config,'課表',now=clock.isoformat()).get('courses'))
     lines=['📚 學業（'+str(days)+' 天內）']
     # One line when it fits the phone; otherwise the date goes under the name instead of being pushed off.
     for x in items:
         line='• '+x['name']+'｜'+x['when']+('＊' if x['tentative'] else '')
         lines+=[line] if width(line)<=PHONE_LINE else ['• '+x['name'],'  '+line.split('｜')[-1]]
+        if x.get('place'):lines.append('  📍 '+x['place'])
     if not items:lines.append('• 沒有')
     extra=[]
     if later:extra.append(str(later)+' 項較晚')
@@ -232,11 +237,67 @@ def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
     return out
 
 
+# 12/18: "我的序號是幾號" took three messages because the bot asked for the owner's name, although the roster
+# was already indexed and TronClass itself says who is logged in.
+# Questions about the course itself ("成績比例") must not print the owner's name and number.
+PERSONAL=re.compile(r'序號|座號|座位|坐哪|坐在哪|名單|點名|分組|組別|哪一?組|第幾組|學號|本人|幾分|出席|缺席|缺課'
+    r'|(?:成績|分數)(?!的?(?:比例|比重|佔比|占比|百分比|計算|怎麼|如何|標準|評))')
+
+
+def owner(workflow):
+    """{'name','student_no'} of the logged-in student, stored by the TronClass collector; {} when unknown."""
+    found=workflow.get_meta('owner_identity') or {}
+    return {k:str(found[k]).strip() for k in ('name','student_no') if str(found.get(k) or '').strip()}
+
+
+def owner_rows(workflow,title,*,limit=6):
+    """The owner's own line in every indexed roster, seating plan or score sheet of one course."""
+    me=owner(workflow)
+    if not me or not hasattr(workflow,'course_attachment_texts'):return []
+    found=[]
+    for rec in workflow.course_attachment_texts(title):
+        rows=(rec.get('content') or '').splitlines()
+        # The student number is unique; a name alone may be a classmate's with the same name.
+        hit=[i for i,x in enumerate(rows) if me.get('student_no') and me['student_no'] in x]
+        by_number=bool(hit)
+        if not hit:hit=[i for i,x in enumerate(rows) if me.get('name') and me['name'] in x]
+        if not hit:continue
+        about=(rec.get('filename') or '')+' '+' '.join(rows[:12])
+        # "27   <number>" is a serial only in an attendance or score list; elsewhere it may be a group or seat row.
+        listed=by_number and re.search(r'點名|計分|名單|序號|座號',about) and not re.search(r'分組|組別|組員|座位',about)
+        seen=set()
+        for i in hit:
+            row=re.sub(r'\s+',' ',rows[i]).strip()
+            if row in seen or len(seen)==3 or len(found)>=limit:continue
+            seen.add(row)
+            serial=re.match(r'\s*(\d{1,3})\s+(?=\D*'+re.escape(me['student_no'])+')',rows[i]) if listed else None
+            head=''
+            if row.startswith('|'):
+                for j in range(i,0,-1):
+                    if re.match(r'^\s*\|[\s:|-]+\|\s*$',rows[j]):head=re.sub(r'\s+',' ',rows[j-1]).strip();break
+            found.append(dict(file=rec.get('filename') or '',row=row[:240],head=head[:240],serial=serial.group(1) if serial else '',by_number=by_number))
+        if len(found)>=limit:break
+    return found
+
+
+def owner_lines(workflow,title):
+    me=owner(workflow)
+    if not me:return []
+    lines=['👤 本人：'+'、'.join(x for x in (me.get('name'),('學號 '+me['student_no']) if me.get('student_no') else '') if x)+'（TronClass 登入資料，不用再問本人）']
+    rows=owner_rows(workflow,title)
+    for r in rows:
+        lines.append('• '+r['file']+('：序號 '+r['serial'] if r['serial'] else '')+('' if r['by_number'] else '（只對到姓名，請核對）'))
+        if r['head']:lines.append('  欄位：'+r['head'])
+        lines.append('  原文：'+r['row'])
+    if not rows:lines.append('• 這門課已索引的附件裡，沒有出現本人的學號或姓名')
+    return lines
+
+
 def bare(name):
     return re.sub(r'[（(][^）)]*[）)]?$','',name or '').strip().lower()
 
 
-def course(workflow,name,*,now=None,announcements=3,query=''):
+def course(workflow,name,*,now=None,announcements=3,query='',slots=None):
     """One course's latest announcements and open deadlines, from the locally collected TronClass data.
     "體育課在哪裡上課" took 3.5 minutes of searching files and logs; the answer was already stored here.
     When `query` is given, searches across ALL announcements/forums/homeworks/materials (not just the latest 3)."""
@@ -260,12 +321,13 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
     lines=[]
     checked=max((s['observed_at'] for s in workflow.sources() if s['source']=='tronclass'),default='')
     q=(query or '').strip()
-    import attachment_index
+    import attachment_index,focus
     primary_terms,expanded_terms=attachment_index.expand_search_terms(q)
     # Asking for grading/syllabus often lives in the opening-week announcement ("上課須知" / "期中" / "期末").
     syllabus_q=bool(q and re.search(r'成績|比例|配分|評分|大綱|規則|方式|書|課本|須知|開學',q))
     for title in matched:
         lines.append('🏫 '+title+('（資料 '+checked[11:16]+' 更新）' if checked else ''))
+        if PERSONAL.search(q):lines+=owner_lines(workflow,title)
         all_posts=sorted((x for x in items if x.get('course')==title and x.get('kind')=='announcement' and not x.get('closed')),
             key=lambda x:x.get('published_at') or '',reverse=True)
         if primary_terms:
@@ -372,7 +434,7 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
                 author=(post.get('source_requirements') or {}).get('author') or (post.get('source_ref') or {}).get('author') or '未確認'
                 lines.append('• '+stamp+' '+short_title(post.get('title'),title)+'（發文者：'+str(author)+'）')
                 for file in files_of(post):lines.append('  📎 '+file['name'])
-        open_items=[x for x in workflow.agenda(now=clock.isoformat()) if x.get('course')==title and x.get('human_state')=='open']
+        open_items=[x for x in focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock) if x.get('course')==title and x.get('human_state')=='open']
         if open_items:
             lines.append('📝 待辦')
             shown_open=sorted(open_items,key=lambda x:x.get('due_at') or '9999')[:5]
@@ -380,8 +442,9 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
             desc_limit=min(1500,max(300,2400//max(1,non_ann)))
             for item in shown_open:
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
-                line='• '+short_title(item.get('title'),title)+'｜'+(when(due,clock) if due else '日期待確認')
+                line='• '+short_title(item.get('title'),title)+'｜'+((focus.when_text(item,clock) if item.get('all_day') else when(due,clock)) if due else '日期待確認')
                 lines+=[line] if width(line)<=PHONE_LINE else line.split('｜',1)[:1]+['  '+line.split('｜')[-1]]
+                if focus.place_text(item):lines.append('  📍 '+focus.place_text(item))
                 source=raw.get(item['key'],{})
                 # The question sheet of "HW#3" is its PDF; keep attachments right under the due date before long text.
                 for file in files_of(source):lines.append('  📎 '+file['name'])
@@ -494,7 +557,11 @@ def calendar(config,query='',*,now=None):
         if 'travel' in sid or 'travel' in etype:continue
         if etype in ACADEMIC_CAL_TYPES or 'academic-calendar' in sid:
             sd,ed,label=_cal_date_info(e)
-            cal_items.append(dict(start_date=sd,end_date=ed,date=label,name=clean(e.get('name')),type=etype))
+            row=dict(start_date=sd,end_date=ed,date=label,name=clean(e.get('name')),type=etype)
+            if e.get('start') and e.get('end') and not e.get('all_day'):
+                try:row.update(start_time=_to_taipei(e['start']).strftime('%H:%M'),end_time=_to_taipei(e['end']).strftime('%H:%M'))
+                except ValueError:pass
+            cal_items.append(row)
         elif etype=='course' or 'timetable' in sid:
             rrule=str((e.get('recurrence') or {}).get('rrule') or '')
             m=re.search(r'BYDAY=([A-Z,]+)',rrule)
@@ -510,9 +577,23 @@ def calendar(config,query='',*,now=None):
                 try:en_t=_to_taipei(e['end']).strftime('%H:%M')
                 except ValueError:pass
             if not dcodes:dcodes=['']
+            rec=e.get('recurrence') or {}
+            until=str(rec.get('semester_end') or '')
+            u=re.search(r'UNTIL=(\d{8}T\d{6}Z|\d{8})',rrule)
+            if not until and u:
+                raw_u=u.group(1)
+                until=(datetime.strptime(raw_u,'%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc).astimezone(TAIPEI) if 'T' in raw_u else datetime.strptime(raw_u,'%Y%m%d')).strftime('%Y-%m-%d')
+            first=str(rec.get('semester_start') or '')
+            if not first and e.get('start'):
+                try:first=_to_taipei(e['start']).strftime('%Y-%m-%d')
+                except ValueError:pass
+            # The room for the phone: no school name, no remark in brackets.
+            where=re.sub(r'（.*?）|\(.*?\)','',re.sub(r'^輔仁大學\s*','',str(e.get('location') or ''))).strip()
             for dcode in dcodes:
-                courses.append(dict(order=(DAY_ORDER.get(dcode,9),st_t),day=DAY_MAP.get(dcode,'未確認'),
-                    time=(st_t+'–'+en_t) if st_t and en_t else '',name=clean(e.get('name')),instructor=clean(e.get('instructor'))))
+                row=dict(order=(DAY_ORDER.get(dcode,9),st_t),day=DAY_MAP.get(dcode,'未確認'),
+                    time=(st_t+'–'+en_t) if st_t and en_t else '',name=clean(e.get('name')),instructor=clean(e.get('instructor')))
+                row.update({'location':where,'from':first,'until':until,'except':[str(x) for x in rec.get('excluded_dates') or []]})
+                courses.append(row)
     cal_items.sort(key=lambda x:(x['start_date'],x['end_date']))
     courses.sort(key=lambda x:x['order'])
     q=(query or '').strip()
@@ -712,6 +793,15 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,l
     """Read or search a course attachment (PDF/DOCX/PPTX/text/image), using SQLite cache first."""
     import attachment_index,vision
     q=(query or '').strip()
+    if re.fullmatch(r'(?:我自己|我|本人|自己)的?(?:學號|姓名|名字|序號|座號|座位|組別|成績|分數)?|學號|序號|座號|座位',q):
+        # "我的序號" is never printed in a roster; the owner's student number is, or in some group lists only the name.
+        me=owner(workflow);first=None
+        for own in (me.get('student_no'),me.get('name')):
+            if not own:continue
+            got=read_attachment(config,workflow,name,title,own,run=run,now=now,look_fn=look_fn)
+            if got.get('matches') or got.get('error'):return got
+            first=first or got
+        if first:return first
     q_low=q.lower()
     primary_terms,expanded_terms=attachment_index.expand_search_terms(q)
 

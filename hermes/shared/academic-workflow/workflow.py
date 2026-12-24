@@ -59,6 +59,8 @@ class AcademicWorkflow:
                   outbox_key TEXT,part TEXT,state TEXT,receipt TEXT,updated_at TEXT,
                   PRIMARY KEY(outbox_key,part));
                 CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT);
+                CREATE TABLE IF NOT EXISTS owner_marks(
+                  id TEXT PRIMARY KEY,state TEXT NOT NULL,until TEXT,at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS attachment_index(
                   file_id TEXT PRIMARY KEY,
                   item_key TEXT NOT NULL,
@@ -174,9 +176,25 @@ class AcademicWorkflow:
             db.execute('INSERT OR IGNORE INTO annotations VALUES (?,?,?)',(key,revision,encoded(annotation)))
         return True
 
+    def owner_marks(self):
+        with self.connection() as db:
+            return {r['id']:dict(r) for r in db.execute('SELECT * FROM owner_marks')}
+
+    def mark(self,ids,state,*,until=None,now=None):
+        """What the owner said about an item with a button: done, ignored, later (with until), or None to undo.
+        Only this list changes; nothing is written to TronClass."""
+        if state not in {'done','ignored','later',None} or (state=='later')!=bool(until):raise ValueError('Unsupported mark')
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for key in ids:
+                if state is None:db.execute('DELETE FROM owner_marks WHERE id=?',(key,))
+                else:db.execute('INSERT OR REPLACE INTO owner_marks VALUES (?,?,?,?)',(key,state,iso(until) if until else None,iso(now)))
+
     def agenda(self,*,now=None):
+        import focus
         clock=datetime.fromisoformat(iso(now))
         inbox=self.inbox_items()
+        marks=self.owner_marks()
         result=[]
         for raw in inbox:
             item={k:v for k,v in raw.items() if k not in {'annotation','observed_at'}}
@@ -185,8 +203,11 @@ class AcademicWorkflow:
             if item.get('kind') in {'forum','material'} and annotation.get('actionable') is not True:continue
             if item.get('needs_interpretation') and annotation.get('actionable') is not True:continue
             item.update(annotation)
+            focus.normalize(item) # first: "12/14" without a time must be 12/14 when related notices are compared
             related=[x for x in inbox if (x.get('annotation') or {}).get('alias_of')==item['key']]
-            conflicts=sorted({x['annotation']['due_at'] for x in related if x['annotation'].get('due_at') and x['annotation']['due_at']!=item.get('due_at')})
+            # "12/14 考試" without a time does not contradict the exam entry at 12/14 15:40.
+            conflicts=sorted({x['annotation']['due_at'] for x in related if x['annotation'].get('due_at') and x['annotation']['due_at']!=item.get('due_at')
+                and not focus.same_deadline(item,x['annotation'])})
             revision=digest([item['source_revision'],annotation,conflicts])
             if conflicts:item['deadline_conflicts']=conflicts
             due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
@@ -198,6 +219,10 @@ class AcademicWorkflow:
                 if due and due<clock:state='past_exam';next_action='考試時間已過，核對本人實際參加狀態'
                 else:next_action='使用複習材料練習；本人參加考試'
             if item.get('action'):next_action=item['action']
+            mark=marks.get(item['key']) or marks.get(focus.exam_id(item)) or {}
+            if mark.get('state')=='done' and not completed:completed=True;state='completed';next_action='你按了「做完了」'
+            elif mark.get('state')=='ignored' and not completed:state='closed';next_action='你按了「不用管」'
+            item.update(owner_mark=mark.get('state'),snooze_until=mark.get('until'))
             result.append(dict(item,revision=revision,observed_at=raw['observed_at'],related_sources=[x['key'] for x in related],
                 human_complete=completed,human_state=state,next_action=next_action,
                 start_by=(due-timedelta(days=2)).isoformat() if due and not completed else None,
@@ -465,18 +490,19 @@ class AcademicWorkflow:
                             if hashlib.sha256(path.read_bytes()).hexdigest()!=file['sha256']:raise ValueError('artifact_changed_after_verification')
                             receipt=transport.send_artifact(path,payload.get('title','學業準備'))
                         else:
+                            extra={'buttons':payload['buttons']} if payload.get('buttons') else {}
                             photo=payload.get('photo') if isinstance(payload.get('photo'),dict) else None
                             sent_photo=False
                             if photo and hasattr(transport,'send_photo'):
                                 ppath=Path(photo['path'])
                                 if ppath.is_file() and hashlib.sha256(ppath.read_bytes()).hexdigest()==photo.get('sha256'):
                                     try:
-                                        receipt=transport.send_photo(ppath,payload.get('caption') or content[:1000])
+                                        receipt=transport.send_photo(ppath,payload.get('caption') or content[:1000],**extra)
                                         sent_photo=True
                                     except ValueError:
                                         sent_photo=False
                             if not sent_photo:
-                                receipt=transport.send_text(content)
+                                receipt=transport.send_text(content,**extra)
                         if not receipt.get('message_id'):raise TimeoutError('No confirmed provider receipt')
                         state='sent';receipt=dict(message_id=str(receipt['message_id']),attempts=attempts)
                     except DeliveryRetry as exc:
@@ -500,7 +526,8 @@ class AcademicWorkflow:
                     if state=='sent' and payload.get('type')=='health':
                         db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('health_alerted',encoded(payload.get('signature',[]))))
                     if state=='sent' and payload.get('type')=='digest':
-                        db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('last_digest_fingerprint',encoded(payload['fingerprint'])))
+                        # The evening message is about tomorrow; it must not count as "the agenda was sent".
+                        if not payload.get('evening'):db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('last_digest_fingerprint',encoded(payload['fingerprint'])))
                         db.execute('DELETE FROM metadata WHERE key=?',('digest_backoff',))
                         for child in payload.get('package_keys',[]):db.execute("UPDATE outbox SET state='sent' WHERE key=?",(child,))
                     elif undelivered:

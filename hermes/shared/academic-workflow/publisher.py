@@ -7,6 +7,7 @@ import socket
 import urllib.request
 import urllib.error
 from uuid import uuid4
+import focus
 from workflow import iso,digest,encoded,DeliveryRetry
 from native import commander_scope
 from operations import export_agenda
@@ -56,10 +57,16 @@ class TelegramTransport:
         if str(destination.get('id'))!=chat or destination.get('type')!='private':raise ValueError('Commander destination is not the configured private chat')
         return {'bot_id':bot['id'],'bot_name':bot.get('first_name'),'configured_private_chat_verified':True}
 
-    def send_text(self,text):
+    def send_text(self,text,buttons=None):
         _,chat=self.credentials()
-        result=self.request('sendMessage',json.dumps({'chat_id':chat,'text':text[:4000],'disable_web_page_preview':True},ensure_ascii=False).encode('utf-8'))
+        body={'chat_id':chat,'text':text[:4000],'disable_web_page_preview':True}
+        if buttons:body['reply_markup']=buttons
+        result=self.request('sendMessage',json.dumps(body,ensure_ascii=False).encode('utf-8'))
         return {'message_id':str(result['message_id'])}
+
+    def edit_buttons(self,message_id,buttons):
+        _,chat=self.credentials()
+        self.request('editMessageReplyMarkup',json.dumps({'chat_id':chat,'message_id':int(message_id),'reply_markup':buttons},ensure_ascii=False).encode('utf-8'))
 
     def send_artifact(self,path,caption):
         _,chat=self.credentials();boundary='Academic'+uuid4().hex
@@ -73,10 +80,10 @@ class TelegramTransport:
         if not result.get('document'):raise TimeoutError('Provider did not confirm document receipt')
         return {'message_id':str(result['message_id'])}
 
-    def send_photo(self,path,caption=''):
+    def send_photo(self,path,caption='',buttons=None):
         _,chat=self.credentials();boundary='Academic'+uuid4().hex
         chunks=[]
-        fields=[('chat_id',chat)]+([('caption',caption[:1000])] if caption else [])
+        fields=[('chat_id',chat)]+([('caption',caption[:1000])] if caption else [])+([('reply_markup',json.dumps(buttons,ensure_ascii=False))] if buttons else [])
         for key,value in fields:
             chunks.append(('--'+boundary+'\r\nContent-Disposition: form-data; name="'+key+'"\r\n\r\n'+value+'\r\n').encode('utf-8'))
         name=Path(path).name.replace('"','').replace('\r','').replace('\n','')
@@ -136,9 +143,27 @@ def _format_due_display(due,clock):
     return shown_due,day+('' if day.endswith('）') else ' ')+clock_text
 
 
+def near(item,clock):
+    """Today or tomorrow and not past. Dates read from an announcement count: 12/18 and 12/21 two final
+    exams were left out here only because their date was marked 待核對, and nothing reminded the owner."""
+    return bool(item.get('due_at')) and not item.get('deadline_conflicts') and _to_clock_tz(item['due_at'],clock)>clock \
+        and focus.due_day(item)<=clock.date()+timedelta(days=1)
+
+
+def soon_label(soon,clock):
+    return '今天、明天' if all(near(x,clock) or x.get('due_at') and _to_clock_tz(x['due_at'],clock)<=clock for x in soon) else '提醒'
+
+
+def item_lines(item,clock):
+    where=focus.place_text(item)
+    return ['• '+item_label(item),'  '+due_line(item,clock)]+(['  📍 '+where] if where else [])
+
+
 def due_line(item,clock):
+    if not item.get('due_at'):return '日期未確認'
     due=_to_clock_tz(item['due_at'],clock)
     shown_due,day=_format_due_display(due,clock)
+    if item.get('all_day'):day=focus.when_text(item,clock)
     if item.get('deadline_conflicts'):return day+'（日期矛盾，待核對）'
     if item.get('confidence')=='needs_check':return day+'（日期待核對）'
     if due<=clock:return day+'（已過期）'
@@ -156,8 +181,7 @@ def missing_sources(workflow):
 
 
 def digest_sections(active,clock,*,shown,urgent_keys=()):
-    soon=[x for x in active if x.get('due_at') and x.get('confidence')!='needs_check' and not x.get('deadline_conflicts')
-        and 0<(_to_clock_tz(x['due_at'],clock)-clock).total_seconds()<=86400 or x['key'] in urgent_keys]
+    soon=[x for x in active if near(x,clock) or x['key'] in urgent_keys]
     late=[x for x in active if x.get('due_at') and _to_clock_tz(x['due_at'],clock)<=clock and x not in soon]
     rest=[x for x in active if x not in soon and x not in late]
     upcoming=[x for x in rest if x.get('due_at')][:max(0,shown-len(soon))]
@@ -173,17 +197,21 @@ def digest_message(active,clock,*,header,shown,urgent_keys=()):
         lines.append('⛔ 已過期、還沒完成')
         for item in late:lines+=['• '+item_label(item),'  '+datetime.fromisoformat(item['due_at']).strftime('%m/%d %H:%M')+' 截止']
     if soon:
-        lines.append('⏰ 24 小時內')
-        for item in soon:lines+=['• '+item_label(item),'  '+due_line(item,clock)]
+        lines.append('⏰ '+soon_label(soon,clock))
+        for item in soon:lines+=item_lines(item,clock)
     if upcoming:
         lines.append('📅 接下來')
-        for item in upcoming:lines+=['• '+item_label(item),'  '+due_line(item,clock)]
+        for item in upcoming:lines+=item_lines(item,clock)
     if not soon and not upcoming:lines.append('• 目前沒有有日期的待辦')
     if left:lines.append('＋另有 '+str(left)+' 項（較晚或沒日期）')
     return lines
 
 
 def _card_due_parts(item,clock,*,is_late=False):
+    return dict(_due_parts(item,clock,is_late=is_late),place=focus.place_text(item))
+
+
+def _due_parts(item,clock,*,is_late=False):
     import brief
     course=brief.short_course(item.get('course')) if item.get('course') else KIND.get(item.get('kind'),'')
     title=brief.short_title(item.get('title',''),item.get('course') or '')
@@ -193,11 +221,12 @@ def _card_due_parts(item,clock,*,is_late=False):
         return dict(course=course,title=title,due_text='日期未確認',countdown='待確認',tentative=not conflict,conflict=conflict,kind='urgent')
     due=_to_clock_tz(item['due_at'],clock)
     shown_due,due_text=_format_due_display(due,clock)
+    if item.get('all_day'):due_text=focus.when_text(item,clock)
     hours=(shown_due-clock).total_seconds()/3600
     if conflict:
         return dict(course=course,title=title,due_text=due_text,countdown='',tentative=False,conflict=True,kind='upcoming')
     if tentative:
-        return dict(course=course,title=title,due_text=due_text,countdown='',tentative=True,conflict=False,kind='upcoming')
+        return dict(course=course,title=title,due_text=due_text,countdown='',tentative=True,conflict=False,kind='urgent' if near(item,clock) else 'upcoming')
     if is_late or due<=clock:
         return dict(course=course,title=title,due_text=due_text+' 截止',
             countdown='已過期',tentative=False,conflict=False,kind='overdue')
@@ -212,7 +241,7 @@ def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=
     if late:
         sections.append(dict(kind='overdue',label='已過期・還沒完成',items=[_card_due_parts(x,clock,is_late=True) for x in late]))
     if soon:
-        sections.append(dict(kind='urgent',label='24 小時內截止',items=[_card_due_parts(x,clock) for x in soon]))
+        sections.append(dict(kind='urgent',label=soon_label(soon,clock),items=[_card_due_parts(x,clock) for x in soon]))
     if upcoming:
         sections.append(dict(kind='upcoming',label='接下來',items=[_card_due_parts(x,clock) for x in upcoming]))
     notes=[]
@@ -240,6 +269,11 @@ def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=
     )
 
 
+def due_inline(item,clock):
+    """due_line for use inside brackets: 「明天 09:10，日期待核對」."""
+    return due_line(item,clock).replace('（日期待核對）','，日期待核對')
+
+
 def digest_caption(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=(),parked=0):
     late,soon,upcoming,left=digest_sections(active,clock,shown=shown,urgent_keys=urgent_keys)
     parts=[header]
@@ -253,7 +287,8 @@ def digest_caption(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=()
             _,due_text=_format_due_display(_to_clock_tz(first['due_at'],clock),clock)
             parts.append('已過期：'+item_label(first)+'（'+due_text+' 截止）')
         else:
-            parts.append('最近：'+item_label(first)+'（'+due_line(first,clock)+'）')
+            where=focus.place_text(first)
+            parts.append('最近：'+item_label(first)+'（'+due_inline(first,clock)+'）'+('\n📍 '+where if where else ''))
     elif late:
         first=late[0]
         if first.get('deadline_conflicts'):
@@ -262,11 +297,12 @@ def digest_caption(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=()
             _,due_text=_format_due_display(_to_clock_tz(first['due_at'],clock),clock)
             parts.append('已過期：'+item_label(first)+'（'+due_text+' 截止）')
     elif upcoming:
-        parts.append('最近：'+item_label(upcoming[0])+'（'+due_line(upcoming[0],clock)+'）')
+        parts.append('最近：'+item_label(upcoming[0])+'（'+due_inline(upcoming[0],clock)+'）'+('\n📍 '+focus.place_text(upcoming[0]) if focus.place_text(upcoming[0]) else ''))
     else:
         parts.append('目前沒有有日期的待辦')
     lines=['｜'.join(parts)]
     extra=[]
+    if len(soon)>1 and soon_label(soon,clock)=='今天、明天':extra.append('今天、明天共 '+str(len(soon))+' 項')
     if left:extra.append('另有 '+str(left)+' 項較晚或沒日期')
     if packages:extra.append('附 '+str(packages)+' 份準備材料')
     if gaps:extra.append('、'.join(gaps)+' 沒讀完整')
@@ -283,24 +319,72 @@ def active_window(config,clock):
 def digest_order(item):
     # Strictly by date, undated last: ranking announcement-derived dates last hid a registration due
     # in 3 days behind items due in 47. Those dates still show a "?" so the owner knows to check them.
-    return (not item.get('due_at'),item.get('due_at') or '')
+    return (not item.get('due_at'),item.get('class_start') or item.get('due_at') or '')
+
+
+def timetable(config,now=None):
+    """Weekly classes from the school calendar file; [] when there is none."""
+    import brief
+    try:return brief.calendar(config,'課表',now=now).get('courses') or []
+    except Exception:return []
+
+
+def attach_buttons(workflow,payload,rows,clock):
+    """Add 做完了／不用管／晚點提醒, only once the running gateway has said it can answer a tap."""
+    if not workflow.get_meta('buttons_ready'):return
+    import buttons
+    card=buttons.store(workflow,rows,item_label,now=clock.isoformat())
+    if card:payload['buttons']=buttons.keyboard(card,workflow.get_meta('keyboard:'+card))
+
+
+NIGHT=23 # from this hour until wake_hour only what cannot wait for the morning is sent
 
 
 def prepare_digest(workflow,config,*,native=None,now=None,force=False):
     clock=datetime.fromisoformat(iso(now))
     hour=int(config.get('daily_hour',8))
-    current={x['key']:x for x in workflow.agenda(now=now)}
-    risk=[];risk_items={};within_six=False
-    for item in current.values():
-        if item['human_complete'] or item['human_state'] in {'past_exam','closed','overdue'} or not item.get('due_at') or item.get('confidence')=='needs_check':continue
-        hours=(datetime.fromisoformat(item['due_at'])-clock).total_seconds()/3600
-        band=6 if 0<hours<=6 else 24 if 0<hours<=24 else None
+    agenda=workflow.agenda(now=now)
+    current={x['key']:x for x in agenda}
+    slots=timetable(config,clock.isoformat())
+    rows=focus.tidy(agenda,slots=slots,now=clock)
+    day=clock.date().isoformat()
+    # The daily card names everything due tomorrow, so it counts as the day-before reminder for all of it;
+    # after it went out only something new or moved triggers another one.
+    horizon=(clock+timedelta(days=2)).replace(hour=0,minute=0,second=0,microsecond=0) if not workflow.get_meta('digest_slot:'+day) else clock+timedelta(hours=24)
+    wake=min(int(config.get('wake_hour',7)),hour)
+    risk=[];risk_items={};later=set();told=lambda k:bool(workflow.get_meta('alert:'+k))
+    quiet=clock.hour<wake or clock.hour>=NIGHT
+    up=(clock+timedelta(days=int(clock.hour>=NIGHT))).replace(hour=wake,minute=0,second=0,microsecond=0)
+    ready=clock.hour>=hour and not quiet
+    def add(item,*what):
+        risk.append(digest(list(what)));risk_items[risk[-1]]=item['key'];return risk[-1]
+    for item in rows:
+        if item['human_complete'] or item['human_state'] in {'past_exam','closed'}:continue
+        until=item.get('snooze_until')
+        if until and datetime.fromisoformat(until)>clock:continue
+        if until:
+            key=add(item,item['id'],'later',until);later.add(key)
+            if not told(key) and not quiet:ready=True
+        if item['human_state']=='overdue' or not item.get('due_at'):continue
+        start=focus.starts(item);hours=(start-clock).total_seconds()/3600
+        band=6 if 0<hours<=6 else 24 if hours>0 and start<=horizon else None
         # Keyed on the deadline, not the revision: a refreshed TronClass record re-sent the same exam
         # reminder at 09:44 and 12:04. A moved deadline is still a new reminder.
-        if band:risk.append(digest([item['key'],item['due_at'],band]));risk_items[risk[-1]]=item['key'];within_six=within_six or band==6
-    fresh_risk=[x for x in risk if not workflow.get_meta('alert:'+x)]
-    urgent=bool(fresh_risk) and (clock.hour>=hour or within_six)
-    if not force and clock.hour<hour and not urgent:return {'state':'waiting_daily_window'}
+        if not band:continue
+        key=add(item,item['id'],item['due_at'],band)
+        if told(key):continue
+        # Reminders wait for the morning (an exam at 09:10 used to ring at 03:10), unless the owner has never
+        # heard of something due before or right after he gets up, or it is the last hour of the day it is due.
+        unheard=not told(digest([item['id'],item['due_at'],24]))
+        if not quiet:ready=ready or band==6
+        elif clock.hour>=NIGHT:ready=ready or band==6 or unheard and start<up+timedelta(hours=5)
+        else:ready=ready or unheard and start<up+timedelta(hours=1)
+    fresh_risk=[x for x in risk if not told(x)]
+    urgent=bool(fresh_risk) and ready
+    # A reminder about the afternoon exam must not ring in the middle of the morning one.
+    if urgent and any(x['exam'] and x.get('due_at') and timedelta(0)<=clock-focus.starts(x)<timedelta(minutes=110) for x in rows):
+        if workflow.get_meta('digest_slot:'+day):return {'state':'waiting_exam_over'}
+    if not force and (clock.hour<hour or clock.hour>=NIGHT and not workflow.get_meta('digest_slot:'+day)) and not urgent:return {'state':'waiting_daily_window'}
     backoff=workflow.get_meta('digest_backoff') or {}
     if not force and backoff.get('until') and datetime.fromisoformat(backoff['until'])>clock:
         return {'state':'delivery_backoff','until':backoff['until']}
@@ -308,7 +392,6 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
     if pending:return {'state':'awaiting_delivery','key':pending['key']}
     known_packages=[x for x in workflow.publications() if x['payload'].get('type','package')=='package' and current.get(x['item_key'],{}).get('revision')==x['revision']]
     packages=[x for x in known_packages if x['state']=='pending']
-    day=clock.date().isoformat()
     slot=day
     followup=False
     existing=workflow.get_meta('digest_slot:'+slot)
@@ -317,6 +400,9 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
         # Materials verified after the daily digest go out the same day instead of waiting a night.
         slot='materials:'+digest(sorted(x['key'] for x in packages));followup=True
     elif existing:return {'state':'slot_already_prepared','key':existing}
+    elif not urgent and not packages and not force and workflow.get_meta('digest_slot:evening:'+day):
+        # The computer was off all day: the evening message is enough, today's card would only repeat it.
+        return {'state':'evening_already_sent'}
     existing=workflow.get_meta('digest_slot:'+slot)
     if existing:return {'state':'slot_already_prepared','key':existing}
     source_health=[(s['source'],s['scope'],bool(s['complete']),s['errors']) for s in workflow.sources()]
@@ -328,7 +414,7 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
     if not packages and not (config.get('always_send_daily') and slot==day) and fingerprint in {workflow.get_meta('last_digest_fingerprint'),workflow.get_meta('last_attempted_fingerprint')}:return {'state':'no_material_change'}
     # Until one preparation is verified the digest waits, but near deadlines are never held back.
     if preparation and not known_packages and not urgent and not workflow.get_meta('first_preparation_verified'):return {'state':'waiting_first_verified_preparation'}
-    overview=export_agenda(workflow,now=now,native=native,preparation=preparation)
+    overview=export_agenda(workflow,now=now,native=native,preparation=preparation,slots=slots)
     folder=workflow.root/'deliveries'/day/fingerprint[:16];folder.mkdir(parents=True,exist_ok=True)
     durable=folder/'學業總覽.md'
     try:
@@ -343,12 +429,11 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
     artifacts=list({f['sha256']:f for f in artifacts}.values())
     # A date guessed from an announcement that has already passed ("運動會規程 11/11 已過期?") is not
     # something to act on; it stays in the attached overview only.
-    active=[x for x in current.values() if not x['human_complete'] and x['human_state'] not in {'past_exam','closed'}
-        and not (x['human_state']=='overdue' and (x.get('confidence')=='needs_check' or x.get('due_at') and datetime.fromisoformat(x['due_at'])<clock-timedelta(days=7)))]
+    active=focus.visible(rows,clock)
     active.sort(key=digest_order)
     shown=int(config.get('digest_items',5))
-    urgent_keys={risk_items[x] for x in fresh_risk} if slot.startswith('urgent:') else set()
-    header='📚 新材料' if followup else '⚠️ 期限提醒' if urgent_keys else '📚 今日學業'
+    urgent_keys={risk_items[x] for x in fresh_risk if slot.startswith('urgent:') or x in later}
+    header='📚 新材料' if followup else '📚 今日學業' if not slot.startswith('urgent:') else '⏰ 你要我提醒的' if {risk_items[x] for x in fresh_risk}<={risk_items[x] for x in later} else '⚠️ 期限提醒'
     lines=digest_message(active,clock,header=header,shown=shown,urgent_keys=urgent_keys)
     if packages:lines.append('📎 附 '+str(len(packages))+' 份準備材料')
     gaps=missing_sources(workflow)
@@ -373,6 +458,8 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
                     packages=len(packages),gaps=gaps,parked=len(parked))
         except Exception as exc:
             import logging;logging.getLogger(__name__).warning('digest card render failed: %s',exc)
+    late,soon,upcoming,_=digest_sections(active,clock,shown=shown,urgent_keys=urgent_keys)
+    attach_buttons(workflow,payload,soon if slot.startswith('urgent:') and soon else soon+late+upcoming,clock)
     with workflow.connection() as db:
         db.execute('BEGIN IMMEDIATE')
         # Unique slot metadata and durable outbox are committed together.
@@ -385,6 +472,50 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('followups:'+day,encoded((json.loads(row['value']) if row else 0)+1)))
         for package in packages:db.execute("UPDATE outbox SET state='bundled' WHERE key=?",(package['key'],))
     return {'state':'prepared','key':key,'packages':len(packages),'artifacts':len(artifacts)}
+
+
+def prepare_evening(workflow,config,*,now=None):
+    """One message the evening before a day with an exam, a class, a deadline or an unexpected day off."""
+    import brief,evening
+    clock=datetime.fromisoformat(iso(now))
+    if config.get('evening_brief',True) is False:return {'state':'off'}
+    if clock.hour<int(config.get('evening_hour',21)):return {'state':'waiting_evening'}
+    backoff=workflow.get_meta('digest_backoff') or {}
+    if backoff.get('until') and datetime.fromisoformat(backoff['until'])>clock:return {'state':'delivery_backoff','until':backoff['until']}
+    slot='evening:'+clock.date().isoformat()
+    existing=workflow.get_meta('digest_slot:'+slot)
+    if existing:return {'state':'slot_already_prepared','key':existing}
+    if any(x['payload'].get('type')=='digest' and x['state']=='pending' for x in workflow.publications()):return {'state':'awaiting_delivery'}
+    calendar=brief.calendar(config,'',now=clock.isoformat())
+    agenda=workflow.agenda(now=now)
+    rows=focus.tidy(agenda,slots=calendar.get('courses'),now=clock)
+    plan=evening.plan(rows,calendar,clock)
+    if not evening.worth_sending(plan):return {'state':'nothing_tomorrow'}
+    # A computer that wakes up late still reports an exam, but not an ordinary day in the middle of the night.
+    if clock.hour>=NIGHT and not plan['exams']:return {'state':'too_late'}
+    asked=plan['exams']+plan['due']
+    payload=dict(type='digest',evening=True,title='明天的安排',message='\n'.join(evening.message(plan,item_label,brief.short_course)),artifacts=[],
+        fingerprint=digest([slot,[(x['id'],x['due_at']) for x in asked],[c['name']+c['note'] for c in plan['classes']],plan['off']]),package_keys=[],
+        source_versions={x['key']:x['revision'] for x in agenda},slot=slot,alert_keys=[digest([x['id'],x['due_at'],24]) for x in asked])
+    if config.get('digest_image',True) is not False and (asked or plan['classes']):
+        try:
+            import card_render
+            spec=evening.card(plan,clock,lambda x:_card_due_parts(x,clock),brief.short_course)
+            path=card_render.render_card_png(config,spec,workflow.root/'deliveries'/clock.date().isoformat()/payload['fingerprint'][:16]/'明天.png',timeout=30)
+            if path:
+                payload['photo']=dict(path=str(path),sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+                payload['caption']=evening.caption(plan,item_label,brief.short_course)
+        except Exception as exc:
+            import logging;logging.getLogger(__name__).warning('evening card render failed: %s',exc)
+    attach_buttons(workflow,payload,asked,clock)
+    key='digest:'+slot+':'+payload['fingerprint']
+    earlier=sum(1 for x in workflow.publications() if x['key']==key or x['key'].startswith(key+':retry'))
+    if earlier:key+=':retry'+str(earlier)
+    with workflow.connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('INSERT OR IGNORE INTO outbox VALUES (?,?,?,?,?,?,?)',(key,'',payload['fingerprint'],encoded(payload),'pending',clock.isoformat(),None))
+        db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('digest_slot:'+slot,encoded(key)))
+    return {'state':'prepared','key':key}
 
 
 BENIGN_MAIL_ERRORS=('candidate_body_','message_body_excerpt','scan_budget_reached')
@@ -510,39 +641,16 @@ def restart_stale_gateway(workflow,config,gateways,clock,restart=None):
 def prepare_health(workflow,config,*,now=None,recovery=(),gateways=None,restart=None,compat=None):
     """Queue one Telegram alert when infrastructure stays broken, and one when it recovers."""
     clock=datetime.fromisoformat(iso(now))
-    if compat is None:compat,compat_record=hermes_compat(workflow,config,now=clock.isoformat())
-    else:compat_record={'problems':list(compat),'checked':len(compat)}
+    if compat is None:compat,_=hermes_compat(workflow,config,now=clock.isoformat())
     threshold=timedelta(minutes=int(config.get('health_alert_after_minutes',120)))
     if gateways is None:
         from native import stale_gateways
         gateways=stale_gateways() if config.get('hermes_root') and config.get('check_gateway',True) else []
     if gateways and restart_stale_gateway(workflow,config,gateways,clock,restart):gateways=[]
-    elif not gateways and workflow.get_meta('gateway_restart_pending'):
-        workflow_pending=workflow.get_meta('gateway_restart_pending');workflow.delete_meta('gateway_restart_pending')
-        # Gateway checks switched off is not evidence that the restart worked.
-        if config.get('check_gateway',True) is not False:
-            done=workflow.get_meta(workflow_pending) or {}
-            key='health:restarted:'+clock.isoformat()
-            message='🔄 Hermes 更新後，機器人已自動重啟到新版（試了 '+str(done.get('attempts',1))+' 次）。'
-            alerted=workflow.get_meta('health_alerted',[]) or []
-            if compat:
-                from compat import describe
-                found=describe(compat,limit=99)
-                if 'compat' in alerted:message+='\n⚠️ 但學業外掛有 '+str(len(found))+' 項跟新版對不上（前一則已說明），還沒修好。'
-                else:
-                    message+='\n⚠️ 但學業外掛用到的功能有 '+str(len(found))+' 項跟新版對不上，相關功能會出錯：\n'+'\n'.join(describe(compat))
-                    workflow.set_meta('health_since:compat',workflow.get_meta('health_since:compat') or clock.isoformat())
-            elif compat_record.get('checked'):message+='\n外掛用到的 '+str(compat_record['checked'])+' 項 Hermes 功能也檢查過，都還在。'
-            # Delivery stores the signature as what the owner has been told. Keep every other alert he already
-            # got (review 12/17: an empty signature made unfixed TronClass/Gmail alerts repeat and fixed ones never
-            # say "已恢復"); 'gateway' is answered by this notice; with 'compat' in it the regular alert does not
-            # repeat the list, and "已恢復" still follows once it is fixed.
-            told=(set(alerted)-{'gateway'})|({'compat'} if compat else set())
-            payload=dict(type='health',title='學業工作流狀態',artifacts=[],signature=sorted(told),message=message)
-            with workflow.connection() as db:
-                db.execute('INSERT OR IGNORE INTO outbox VALUES (?,?,?,?,?,?,?)',(key,'','',encoded(payload),'pending',clock.isoformat(),None))
-            # The automatic restart worked: said once, in one line; other checks run on the next tick.
-            return {'state':'prepared','key':key,'problems':[]}
+    elif not gateways:
+        # The restart worked. That is not news: it used to ring at 03:55, 04:00 and 06:45 to say nothing was
+        # wrong. A restart that failed three times, or a new version that lost something, still alerts below.
+        workflow.delete_meta('gateway_restart_pending')
     problems=health_problems(workflow,recovery=recovery,preparation=config.get('preparation_enabled',True) is not False,gateways=gateways,compat=compat)
     since=workflow.meta_items('health_since:')
     for key in since:
@@ -589,6 +697,7 @@ def scheduler_outcome(workflow,config,*,ok,error_type=None,now=None,transport=No
         workflow.set_meta('scheduler_failure_count',0)
         alerted=workflow.get_meta('scheduler_alerted_at')
         if not alerted or not config.get('delivery_enabled'):return {'state':'ok'}
+        if not active_window(config,clock):return {'state':'waiting_daily_window'}
         try:
             (transport or TelegramTransport(config)).send_text('✅ 學業排程已恢復正常執行。')
             workflow.delete_meta('scheduler_alerted_at')
@@ -599,6 +708,8 @@ def scheduler_outcome(workflow,config,*,ok,error_type=None,now=None,transport=No
     if not config.get('delivery_enabled') or failures<int(config.get('scheduler_alert_after_failures',3)):return {'state':'counted','failures':failures}
     alerted=workflow.get_meta('scheduler_alerted_at')
     if alerted and clock-datetime.fromisoformat(alerted)<timedelta(hours=12):return {'state':'already_alerted','failures':failures}
+    # Nobody repairs the computer at 3 a.m.; if it still fails in the morning, the next run says so.
+    if not active_window(config,clock):return {'state':'waiting_daily_window','failures':failures}
     try:
         (transport or TelegramTransport(config)).send_text('⚠️ 學業排程已連續 '+str(failures)+' 次失敗（'+str(error_type or 'Error')+'）。\n請在電腦上執行 academic.py doctor 檢查設定；問題排除前不會有新的學業整理。')
         workflow.set_meta('scheduler_alerted_at',clock.isoformat())

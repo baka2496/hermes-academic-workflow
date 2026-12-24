@@ -20,6 +20,8 @@ from publisher import prepare_health,hermes_compat
 from test_workflow import fixture_root
 from test_automation import sent_ok
 
+ROOT=Path(__file__).resolve().parents[1]
+
 
 def modules(**tree):
     """Fake Hermes modules for sys.modules: {'agent.x': {'name': obj}}; parents are created too."""
@@ -194,54 +196,38 @@ class SchedulerTests(unittest.TestCase):
         transport=sent_ok();workflow.publish(transport,now='2026-12-15T09:05:00+08:00',kinds={'health'})
         self.assertIn('已恢復：Hermes 相容性',transport.texts[0])
 
-    def test_restart_notice_says_the_check_passed(self):
+    def test_good_restart_after_an_update_says_nothing(self):
         workflow=AcademicWorkflow(fixture_root());config={'daily_hour':8}
         prepare_health(workflow,config,now='2026-12-15T16:00:00+08:00',gateways=['old'],restart=lambda c:None,compat=[])
         with patch('publisher.hermes_compat',return_value=([],{'problems':[],'checked':61})):
-            prepare_health(workflow,dict(config,hermes_root=str(fixture_root()),check_gateway=True),
-                now='2026-12-15T16:05:00+08:00',gateways=[],restart=lambda c:None)
-        transport=sent_ok();workflow.publish(transport,now='2026-12-15T16:05:00+08:00',kinds={'health'})
-        self.assertIn('已自動重啟到新版',transport.texts[0]);self.assertIn('61 項 Hermes 功能也檢查過，都還在',transport.texts[0])
+            prepare_health(workflow,dict(config,hermes_root=str(fixture_root())),now='2026-12-15T16:05:00+08:00',gateways=[],restart=lambda c:None)
+        self.assertEqual([x for x in workflow.publications() if x['payload'].get('type')=='health'],[])
 
-    def test_restart_notice_lists_what_broke_and_the_alert_is_not_repeated(self):
-        # Review 12/17: the notice promised a "next message" that the alert bookkeeping never sent.
-        workflow=AcademicWorkflow(fixture_root());config={'daily_hour':8}
+    def test_what_the_new_version_broke_is_told_once_even_when_the_restart_worked(self):
         broken=[{'what':'agent.subagents.routes.delegated_profile_scope','where':'native.py:111','detail':'找不到（X）'},
                 {'what':'agent.subagents.routes.delegated_profile_scope','where':'commander_gate.py:63','detail':'找不到（X）'}]
-        with_check=lambda:patch('publisher.hermes_compat',return_value=(broken,{'problems':broken,'checked':61}))
-        # Found while the gateway restarts: the alert goes out first, the restart notice points back to it.
-        prepare_health(workflow,config,now='2026-12-15T16:00:00+08:00',gateways=['old'],restart=lambda c:None,compat=broken)
-        transport=sent_ok();workflow.publish(transport,now='2026-12-15T16:00:00+08:00',kinds={'health'})
-        self.assertIn('1 項不見或改了',transport.texts[0])
-        with with_check():
-            prepare_health(workflow,dict(config,hermes_root=str(fixture_root())),now='2026-12-15T16:05:00+08:00',gateways=[],restart=lambda c:None)
-        transport=sent_ok();workflow.publish(transport,now='2026-12-15T16:05:00+08:00',kinds={'health'})
-        self.assertIn('已自動重啟到新版',transport.texts[0]);self.assertIn('（前一則已說明）',transport.texts[0])
-        # Found only when the restart is reported: the notice itself lists it, once.
-        workflow=AcademicWorkflow(fixture_root())
-        prepare_health(workflow,config,now='2026-12-15T16:00:00+08:00',gateways=['old'],restart=lambda c:None,compat=[])
-        with with_check():
-            prepare_health(workflow,dict(config,hermes_root=str(fixture_root())),now='2026-12-15T16:05:00+08:00',gateways=[],restart=lambda c:None)
-        transport=sent_ok();workflow.publish(transport,now='2026-12-15T16:05:00+08:00',kinds={'health'})
-        self.assertEqual(len(transport.texts),1)
-        self.assertIn('已自動重啟到新版',transport.texts[0]);self.assertIn('有 1 項跟新版對不上',transport.texts[0])
-        self.assertIn('delegated_profile_scope 不見了（native.py、commander_gate.py）',transport.texts[0])
-        prepare_health(workflow,config,now='2026-12-15T16:10:00+08:00',gateways=[],compat=broken)
-        transport=sent_ok();workflow.publish(transport,now='2026-12-15T16:10:00+08:00',kinds={'health'})
-        self.assertEqual(transport.texts,[])
-        prepare_health(workflow,config,now='2026-12-15T18:00:00+08:00',gateways=[],compat=[])
-        transport=sent_ok();workflow.publish(transport,now='2026-12-15T18:00:00+08:00',kinds={'health'})
-        self.assertIn('已恢復：Hermes 相容性',transport.texts[0])
+        for first in (broken,[]): # found while restarting, or only afterwards
+            workflow=AcademicWorkflow(fixture_root());texts=[]
+            for t,gateways,compat in (('16:00',['old'],first),('16:05',[],broken),('16:10',[],broken),('18:00',[],[])):
+                prepare_health(workflow,{'daily_hour':8},now='2026-12-15T'+t+':00+08:00',gateways=gateways,restart=lambda c:None,compat=compat)
+                transport=sent_ok();workflow.publish(transport,now='2026-12-15T'+t+':00+08:00',kinds={'health'});texts+=transport.texts
+            self.assertEqual(len(texts),2,texts)
+            self.assertIn('有 1 項不見或改了',texts[0]);self.assertIn('delegated_profile_scope 不見了（native.py、commander_gate.py）',texts[0])
+            self.assertIn('已恢復：Hermes 相容性',texts[1])
 
-    def test_restart_notice_keeps_other_alerts_the_owner_already_got(self):
-        # Review 12/17: the notice's empty signature wiped the record of a TronClass alert still unfixed.
+    def test_good_restart_keeps_other_alerts_the_owner_already_got(self):
+        # Review 12/17: a restart once wiped the record of a TronClass alert still unfixed.
         workflow=AcademicWorkflow(fixture_root());config={'daily_hour':8}
-        prepare_health(workflow,config,now='2026-12-15T16:00:00+08:00',gateways=['old'],restart=lambda c:None,compat=[])
-        workflow.set_meta('health_alerted',['gateway','tronclass'])
-        with patch('publisher.hermes_compat',return_value=([],{'problems':[],'checked':60})):
-            prepare_health(workflow,dict(config,hermes_root=str(fixture_root())),now='2026-12-15T16:05:00+08:00',gateways=[],restart=lambda c:None)
-        notice=next(x['payload'] for x in workflow.publications() if '已自動重啟' in x['payload'].get('message',''))
-        self.assertEqual(notice['signature'],['tronclass'])
+        workflow.ingest('tronclass','collector',[],complete=False,errors=['RuntimeError'])
+        run=lambda t,gateways:prepare_health(workflow,config,now='2026-12-15T'+t+':00+08:00',gateways=gateways,restart=lambda c:None,compat=[])
+        run('12:00',[]);run('14:00',[]);workflow.publish(sent_ok(),now='2026-12-15T14:00:00+08:00',kinds={'health'})
+        self.assertEqual(workflow.get_meta('health_alerted'),['tronclass'])
+        run('16:00',['old']);self.assertEqual(run('16:05',[])['state'],'unchanged')
+        self.assertEqual(workflow.get_meta('health_alerted'),['tronclass'])
+
+    def test_button_registration_is_part_of_the_check(self):
+        uses,_=compat.scan([ROOT/'hermes/shared/academic-workflow/plugin.py'])
+        self.assertIn(['PluginContext','register_sdk_button'],[u['attrs'] for u in uses])
 
     def test_doctor_reports_a_check_that_crashed(self):
         # Review 12/17: before the scheduler gives up, a crashed check looked like a pass in doctor.

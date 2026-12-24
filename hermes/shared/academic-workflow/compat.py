@@ -112,7 +112,7 @@ class _Scan(ast.NodeVisitor):
 
     def visit_Call(self,node):
         func=node.func
-        if isinstance(func,ast.Attribute) and isinstance(func.value,ast.Name) and func.value.id=='ctx' and func.attr in {'register_tool','register_hook'}:
+        if isinstance(func,ast.Attribute) and isinstance(func.value,ast.Name) and func.value.id=='ctx' and func.attr in {'register_tool','register_hook','register_sdk_button'}:
             self.add(PLUGIN_CONTEXT[0],[PLUGIN_CONTEXT[1],func.attr],node.lineno,self.call(node,method=True))
             if func.attr=='register_hook' and node.args and isinstance(node.args[0],ast.Constant):
                 self.hooks.setdefault(node.args[0].value,self.name+':'+str(node.lineno))

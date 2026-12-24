@@ -183,6 +183,11 @@ async def collect(semester):
     base=get_settings().tronclass_base_url.rstrip('/')
     async with build_client() as client:
         courses=await asyncio.wait_for(client.get_my_courses(),timeout=30)
+        # Who is logged in, so a roster question can be answered without asking the owner for his number.
+        try:
+            me=await asyncio.wait_for(client._http.get_json('/api/profile'),timeout=15)
+            owner=dict(name=text(me.get('name')),student_no=text(str(me.get('user_no') or ''))) if isinstance(me,dict) else {}
+        except Exception:owner={}
         catalog=[c.model_dump(mode='json') for c in courses if str(c.semester).replace('-','')==semester.replace('-','')]
         if not catalog:raise ValueError('no_current_semester_courses')
         snapshots.append(dict(source='tronclass',scope='courses:'+semester,items=[],complete=True,errors=[]))
@@ -226,7 +231,7 @@ async def collect(semester):
                     snapshots.append(dict(source='tronclass',scope=scope,items=[],complete=False,errors=[type(exc).__name__]))
             snapshots.append(await collect_course_forums(client._http,cid,name,base,semester))
             snapshots.append(await collect_course_materials(client._http,cid,name,base,semester))
-    return dict(observed_at=datetime.now(TZ).isoformat(),semester=semester,courses=catalog,snapshots=snapshots)
+    return dict(observed_at=datetime.now(TZ).isoformat(),semester=semester,courses=catalog,snapshots=snapshots,owner=owner)
 
 
 def main():
