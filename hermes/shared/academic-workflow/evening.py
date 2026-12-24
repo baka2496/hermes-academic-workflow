@@ -82,11 +82,13 @@ def caption(p,label,short_course):
     parts=[]
     if p['off']:parts.append(p['off']+'，不用上課')
     if p['exams']:
-        x=p['exams'][0];where=focus.place_text(x)
+        x=p['exams'][0];where='，'.join(t for t in (focus.place_text(x),_doubt(x).strip('（）')) if t)
         parts.append(('考試 '+str(len(p['exams']))+' 場，最早 ' if len(p['exams'])>1 else '考試 ')+_exam_time(x)+' '+label(x)+('（'+where+'）' if where else ''))
     sure=[c for c in p['classes'] if not c['note']]
     if sure:parts.append(('有 '+str(len(sure))+' 堂課，' if len(sure)>1 else '')+sure[0]['time'].partition('–')[0]+' '+short_course(sure[0]['name'])+(' '+sure[0]['location'] if sure[0].get('location') else ''))
-    elif p['classes']:parts.append('平常有 '+str(len(p['classes']))+' 堂課，'+p['classes'][0]['note'])
+    elif p['classes']:
+        notes=list(dict.fromkeys(c['note'] for c in p['classes']))
+        parts.append('平常有 '+str(len(p['classes']))+' 堂課，'+(notes[0] if len(notes)==1 else '有的停課、有的未確認'))
     if p['due']:parts.append(str(len(p['due']))+' 項明天截止')
     return header(p)+'\n'+'\n'.join('• '+x for x in parts)
 

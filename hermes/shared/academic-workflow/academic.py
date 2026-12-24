@@ -97,7 +97,8 @@ def tick(config,workflow,*,collect=False):
             reconciled=workflow.reconcile(native,verify_with(model))
             dispatched=workflow.dispatch(native,limit=config.get('max_active_preparations',2))
         else:recovered=reconciled=dispatched=[]
-        export=export_agenda(workflow,native=native,preparation=preparing(config))
+        from publisher import timetable
+        export=export_agenda(workflow,native=native,preparation=preparing(config),slots=timetable(config))
         result=dict(state='ok',at=iso(),sis_keepalive=sis_state,attachment_index=indexed,interpretation=interpreted,recovery=recovered,reconciled=reconciled,dispatched=dispatched,agenda_path=str(export))
         # Publishing is enabled only after installation and isolated contract verification.
         if config.get('delivery_enabled'):

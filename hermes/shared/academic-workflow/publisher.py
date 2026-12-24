@@ -297,7 +297,7 @@ def digest_caption(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=()
             _,due_text=_format_due_display(_to_clock_tz(first['due_at'],clock),clock)
             parts.append('已過期：'+item_label(first)+'（'+due_text+' 截止）')
     elif upcoming:
-        parts.append('最近：'+item_label(upcoming[0])+'（'+due_inline(upcoming[0],clock)+'）')
+        parts.append('最近：'+item_label(upcoming[0])+'（'+due_inline(upcoming[0],clock)+'）'+('\n📍 '+focus.place_text(upcoming[0]) if focus.place_text(upcoming[0]) else ''))
     else:
         parts.append('目前沒有有日期的待辦')
     lines=['｜'.join(parts)]
@@ -337,18 +337,25 @@ def attach_buttons(workflow,payload,rows,clock):
     if card:payload['buttons']=buttons.keyboard(card,workflow.get_meta('keyboard:'+card))
 
 
+NIGHT=23 # from this hour until wake_hour only what cannot wait for the morning is sent
+
+
 def prepare_digest(workflow,config,*,native=None,now=None,force=False):
     clock=datetime.fromisoformat(iso(now))
     hour=int(config.get('daily_hour',8))
     agenda=workflow.agenda(now=now)
     current={x['key']:x for x in agenda}
-    rows=focus.tidy(agenda,slots=timetable(config,clock.isoformat()),now=clock)
+    slots=timetable(config,clock.isoformat())
+    rows=focus.tidy(agenda,slots=slots,now=clock)
     day=clock.date().isoformat()
     # The daily card names everything due tomorrow, so it counts as the day-before reminder for all of it;
     # after it went out only something new or moved triggers another one.
     horizon=(clock+timedelta(days=2)).replace(hour=0,minute=0,second=0,microsecond=0) if not workflow.get_meta('digest_slot:'+day) else clock+timedelta(hours=24)
     wake=min(int(config.get('wake_hour',7)),hour)
-    risk=[];risk_items={};later=set();told=lambda k:bool(workflow.get_meta('alert:'+k));ready=clock.hour>=hour
+    risk=[];risk_items={};later=set();told=lambda k:bool(workflow.get_meta('alert:'+k))
+    quiet=clock.hour<wake or clock.hour>=NIGHT
+    up=(clock+timedelta(days=int(clock.hour>=NIGHT))).replace(hour=wake,minute=0,second=0,microsecond=0)
+    ready=clock.hour>=hour and not quiet
     def add(item,*what):
         risk.append(digest(list(what)));risk_items[risk[-1]]=item['key'];return risk[-1]
     for item in rows:
@@ -357,7 +364,7 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
         if until and datetime.fromisoformat(until)>clock:continue
         if until:
             key=add(item,item['id'],'later',until);later.add(key)
-            if not told(key) and clock.hour>=wake:ready=True
+            if not told(key) and not quiet:ready=True
         if item['human_state']=='overdue' or not item.get('due_at'):continue
         start=focus.starts(item);hours=(start-clock).total_seconds()/3600
         band=6 if 0<hours<=6 else 24 if hours>0 and start<=horizon else None
@@ -365,16 +372,19 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
         # reminder at 09:44 and 12:04. A moved deadline is still a new reminder.
         if not band:continue
         key=add(item,item['id'],item['due_at'],band)
-        # The last reminder waits for the morning (an exam at 09:10 used to ring at 03:10), unless the
-        # owner has never heard of something due before or right after he gets up.
-        if band==6 and not told(key) and (clock.hour>=wake or start<clock.replace(hour=wake,minute=0,second=0,microsecond=0)+timedelta(hours=1)
-            and not told(digest([item['id'],item['due_at'],24]))):ready=True
+        if told(key):continue
+        # Reminders wait for the morning (an exam at 09:10 used to ring at 03:10), unless the owner has never
+        # heard of something due before or right after he gets up, or it is the last hour of the day it is due.
+        unheard=not told(digest([item['id'],item['due_at'],24]))
+        if not quiet:ready=ready or band==6
+        elif clock.hour>=NIGHT:ready=ready or band==6 or unheard and start<up+timedelta(hours=5)
+        else:ready=ready or unheard and start<up+timedelta(hours=1)
     fresh_risk=[x for x in risk if not told(x)]
     urgent=bool(fresh_risk) and ready
     # A reminder about the afternoon exam must not ring in the middle of the morning one.
     if urgent and any(x['exam'] and x.get('due_at') and timedelta(0)<=clock-focus.starts(x)<timedelta(minutes=110) for x in rows):
         if workflow.get_meta('digest_slot:'+day):return {'state':'waiting_exam_over'}
-    if not force and clock.hour<hour and not urgent:return {'state':'waiting_daily_window'}
+    if not force and (clock.hour<hour or clock.hour>=NIGHT and not workflow.get_meta('digest_slot:'+day)) and not urgent:return {'state':'waiting_daily_window'}
     backoff=workflow.get_meta('digest_backoff') or {}
     if not force and backoff.get('until') and datetime.fromisoformat(backoff['until'])>clock:
         return {'state':'delivery_backoff','until':backoff['until']}
@@ -404,7 +414,7 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
     if not packages and not (config.get('always_send_daily') and slot==day) and fingerprint in {workflow.get_meta('last_digest_fingerprint'),workflow.get_meta('last_attempted_fingerprint')}:return {'state':'no_material_change'}
     # Until one preparation is verified the digest waits, but near deadlines are never held back.
     if preparation and not known_packages and not urgent and not workflow.get_meta('first_preparation_verified'):return {'state':'waiting_first_verified_preparation'}
-    overview=export_agenda(workflow,now=now,native=native,preparation=preparation)
+    overview=export_agenda(workflow,now=now,native=native,preparation=preparation,slots=slots)
     folder=workflow.root/'deliveries'/day/fingerprint[:16];folder.mkdir(parents=True,exist_ok=True)
     durable=folder/'學業總覽.md'
     try:
@@ -482,7 +492,7 @@ def prepare_evening(workflow,config,*,now=None):
     plan=evening.plan(rows,calendar,clock)
     if not evening.worth_sending(plan):return {'state':'nothing_tomorrow'}
     # A computer that wakes up late still reports an exam, but not an ordinary day in the middle of the night.
-    if clock.hour>=23 and not plan['exams']:return {'state':'too_late'}
+    if clock.hour>=NIGHT and not plan['exams']:return {'state':'too_late'}
     asked=plan['exams']+plan['due']
     payload=dict(type='digest',evening=True,title='明天的安排',message='\n'.join(evening.message(plan,item_label,brief.short_course)),artifacts=[],
         fingerprint=digest([slot,[(x['id'],x['due_at']) for x in asked],[c['name']+c['note'] for c in plan['classes']],plan['off']]),package_keys=[],

@@ -9,6 +9,7 @@ stored under "keyboard:<card>", so a button keeps meaning the same item after th
 """
 from datetime import datetime,timedelta
 from uuid import uuid4
+import focus
 
 PREFIX='acad'
 KEEP_DAYS=45
@@ -37,13 +38,14 @@ def _button(text,*parts):return dict(text=text,callback_data=':'.join((PREFIX,)+
 def _open(record):return [(n,x) for n,x in enumerate(record['items']) if x.get('state') not in {'done','ignored'}]
 
 
-def keyboard(card,record,view='',choice=None):
-    """Telegram inline keyboard for one card: the three buttons, "which one?", or "when?"."""
+def keyboard(card,record,view='',choice=None,clock=None):
+    """Telegram inline keyboard for one card: the three buttons, "which one?", or "when?" (only times still possible)."""
     items=_open(record);rows=[]
     if view in VERB and view!='s' or view=='s' and choice is None:
         rows=[[_button(x['label'],card,view,n)] for n,x in items]+[[_button('‹ 返回',card,'b')]]
     elif view=='s':
-        rows=[[_button(text,card,'s',choice,code) for code,text in LATER],[_button('‹ 返回',card,'b')]]
+        times=[(code,text) for code,text in LATER if not clock or remind_at(code,clock,record['items'][choice])]
+        rows=([[_button(text,card,'s',choice,code) for code,text in times]] if times else [])+[[_button('‹ 返回',card,'b')]]
     else:
         if items:rows.append([_button(text,card,verb) for verb,(_,text) in VERB.items()])
         rows+=[[_button('↩️ 復原：'+x['label']+' '+SAID[x['state']],card,'u',n)] for n,x in enumerate(record['items']) if x.get('state')]
@@ -56,10 +58,9 @@ def remind_at(code,clock,item):
     elif code=='pm':at=clock.replace(hour=20,minute=0,second=0,microsecond=0)
     elif code=='am':at=(clock+timedelta(days=0 if clock.hour<7 else 1)).replace(hour=8,minute=0,second=0,microsecond=0)
     else:raise ValueError('Unsupported time')
-    if at.hour<7:at=at.replace(hour=7,minute=0,second=0,microsecond=0)
-    if at<=clock:return None
+    if at<=clock or at.hour>=23 or at.hour<7:return None
     raw=item.get('starts')
-    return None if raw and at>=datetime.fromisoformat(raw) else at
+    return None if raw and at>=focus.local(raw) else at
 
 
 def press(workflow,payload,*,now):
@@ -84,9 +85,11 @@ def press(workflow,payload,*,now):
         workflow.mark(item['ids'],None,now=now);item.pop('state',None);text='↩️ 改回來了：'+label
     elif action=='s':
         code=parts[3] if len(parts)>3 else ''
-        if not code:return '什麼時候提醒？',keyboard(card,record,'s',n)
+        choices=keyboard(card,record,'s',n,clock)
+        if len(choices['inline_keyboard'])==1:return '快到了，來不及晚點再提醒。',keyboard(card,record)
+        if not code:return '什麼時候提醒？',choices
         at=remind_at(code,clock,item)
-        if at is None:return '那時候已經過了或來不及，換一個時間。',keyboard(card,record,'s',n)
+        if at is None:return '那時候已經過了或來不及，換一個時間。',choices
         workflow.mark(item['ids'],'later',until=at.isoformat(),now=now);item['state']='later'
         text='⏰ '+('今天' if at.date()==clock.date() else '明天')+' '+at.strftime('%H:%M')+' 再提醒：'+label
     else:

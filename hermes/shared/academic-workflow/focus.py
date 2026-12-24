@@ -22,7 +22,9 @@ EXAM=re.compile(EXAM_WORD)
 NOT_ATTENDING=re.compile(r'成績|分數|解答|答案|檢討|講評|評分|評量|請假|報名|考古題')
 ATTEND=re.compile(r'(?:參加|應考|應試)[^。；;，,]{0,30}?(?:'+EXAM_WORD+r')|(?:'+EXAM_WORD+r')[^。；;]{0,40}?(?:應考|應試)')
 MIDNIGHT=re.compile(r'24\s*[:：]\s*00|(?<!\d)0{1,2}\s*[:：]\s*00|24\s*時|零時|午夜|凌晨|半夜')
-DATE=re.compile(r'(?<![\d/.])(?:(?:20\d\d|1[01]\d)[./年-])?(\d{1,2})(?:[/.]|月)(\d{1,2})日?(?!\d)\s*(?:[（(](?:星期|週)?([一二三四五六日天])[）)])?')
+DATE=re.compile(r'(?<![\d/.])(?:(20\d\d|1[01]\d)[./年-])?(\d{1,2})([/.月])(\d{1,2})日?(?!\d|[./]\d)\s*(?:[（(](?:星期|週)?([一二三四五六日天])[）)])?')
+# "期末考佔 1/3": a share of the grade, not the 3rd of January.
+SHARE=re.compile(r'(?:佔|占|比例|比重|權重|約)[^，。,\s]{0,4}\s*$')
 TODAY=re.compile(r'今天|今日|本日|當日')
 # 輔大 rooms look like ES805 or ES1017; a building plus number ("積健樓106") also counts.
 ROOM=re.compile(r'(?<![A-Za-z0-9])[A-Z]{2}\d{3,4}(?![0-9A-Za-z])|[\u4e00-\u9fff]{2,4}樓\s?[A-Z]{0,2}\d{3,4}')
@@ -80,12 +82,16 @@ def _title_day(item):
     for text in (split_mail_copy(item)[1],exam_lines):
         found={}
         for m in DATE.finditer(text):
-            for year in (published.year,published.year+1):
-                try:day=date(year,int(m.group(1)),int(m.group(2)))
+            written,month,mark,number,weekday=m.groups()
+            # "期末考 1.5 小時", "範圍 1.2 節": a point alone is a decimal, not a date.
+            if mark=='.' and not written and not weekday or SHARE.search(text[:m.start()]):continue
+            years=(int(written)+(1911 if int(written)<1000 else 0),) if written else (published.year,published.year+1)
+            for year in years:
+                try:day=date(year,int(month),int(number))
                 except ValueError:continue
                 if not -1<=(day-published).days<=60:continue
                 # "12/21(一)" whose weekday does not match is a typo or another year: do not guess.
-                if m.group(3) and WEEKDAY[day.weekday()]!=m.group(3).replace('天','日'):continue
+                if weekday and WEEKDAY[day.weekday()]!=weekday.replace('天','日'):continue
                 found.setdefault(day,m.group(0).strip())
         if len(found)==1:
             day,quote=next(iter(found.items()))
@@ -227,8 +233,9 @@ def tidy(items,*,slots=None,now=None):
     result=[]
     for group in _groups(rows):
         marked=next((x for x in group if x.get('owner_mark') in {'done','ignored'}),None)
-        # A TronClass record beats a mail copy, its own exam entry beats a notice, then the newest notice.
-        best=sorted(group,key=lambda x:(bool(_over(x)),x.get('kind')!='exam',bool(x.get('all_day')),x.get('kind')=='email',-_published(x)))[0]
+        # TronClass's own exam entry decides (also that the exam is over or done), then an open notice, one with a
+        # time, a record over its mail copy, the newest.
+        best=sorted(group,key=lambda x:(x.get('kind')!='exam',bool(_over(x)),bool(x.get('all_day')),x.get('kind')=='email',-_published(x)))[0]
         row=dict(best)
         if marked:row.update({k:marked.get(k) for k in ('owner_mark','human_complete','human_state','next_action')})
         newest=sorted(group,key=lambda x:-_published(x))

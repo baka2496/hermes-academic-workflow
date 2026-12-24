@@ -262,14 +262,20 @@ def owner_rows(workflow,title,*,limit=6):
         by_number=bool(hit)
         if not hit:hit=[i for i,x in enumerate(rows) if me.get('name') and me['name'] in x]
         if not hit:continue
-        i=hit[0];row=re.sub(r'\s+',' ',rows[i]).strip()
-        # "27   <number>" is a roster line; the first cell of a table may be a seat row or a line number.
-        serial=re.match(r'\s*(\d{1,3})\s+(?=\D*'+re.escape(me['student_no'])+')',rows[i]) if by_number else None
-        head=''
-        if row.startswith('|'):
-            for j in range(i,0,-1):
-                if re.match(r'^\s*\|[\s:|-]+\|\s*$',rows[j]):head=re.sub(r'\s+',' ',rows[j-1]).strip();break
-        found.append(dict(file=rec.get('filename') or '',row=row[:240],head=head[:240],serial=serial.group(1) if serial else '',by_number=by_number))
+        about=(rec.get('filename') or '')+' '+' '.join(rows[:12])
+        # "27   <number>" is a serial only in an attendance or score list; elsewhere it may be a group or seat row.
+        listed=by_number and re.search(r'點名|計分|名單|序號|座號',about) and not re.search(r'分組|組別|組員|座位',about)
+        seen=set()
+        for i in hit:
+            row=re.sub(r'\s+',' ',rows[i]).strip()
+            if row in seen or len(seen)==3 or len(found)>=limit:continue
+            seen.add(row)
+            serial=re.match(r'\s*(\d{1,3})\s+(?=\D*'+re.escape(me['student_no'])+')',rows[i]) if listed else None
+            head=''
+            if row.startswith('|'):
+                for j in range(i,0,-1):
+                    if re.match(r'^\s*\|[\s:|-]+\|\s*$',rows[j]):head=re.sub(r'\s+',' ',rows[j-1]).strip();break
+            found.append(dict(file=rec.get('filename') or '',row=row[:240],head=head[:240],serial=serial.group(1) if serial else '',by_number=by_number))
         if len(found)>=limit:break
     return found
 
@@ -291,7 +297,7 @@ def bare(name):
     return re.sub(r'[（(][^）)]*[）)]?$','',name or '').strip().lower()
 
 
-def course(workflow,name,*,now=None,announcements=3,query=''):
+def course(workflow,name,*,now=None,announcements=3,query='',slots=None):
     """One course's latest announcements and open deadlines, from the locally collected TronClass data.
     "體育課在哪裡上課" took 3.5 minutes of searching files and logs; the answer was already stored here.
     When `query` is given, searches across ALL announcements/forums/homeworks/materials (not just the latest 3)."""
@@ -428,7 +434,7 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
                 author=(post.get('source_requirements') or {}).get('author') or (post.get('source_ref') or {}).get('author') or '未確認'
                 lines.append('• '+stamp+' '+short_title(post.get('title'),title)+'（發文者：'+str(author)+'）')
                 for file in files_of(post):lines.append('  📎 '+file['name'])
-        open_items=[x for x in focus.tidy(workflow.agenda(now=clock.isoformat()),now=clock) if x.get('course')==title and x.get('human_state')=='open']
+        open_items=[x for x in focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock) if x.get('course')==title and x.get('human_state')=='open']
         if open_items:
             lines.append('📝 待辦')
             shown_open=sorted(open_items,key=lambda x:x.get('due_at') or '9999')[:5]
@@ -438,7 +444,7 @@ def course(workflow,name,*,now=None,announcements=3,query=''):
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
                 line='• '+short_title(item.get('title'),title)+'｜'+((focus.when_text(item,clock) if item.get('all_day') else when(due,clock)) if due else '日期待確認')
                 lines+=[line] if width(line)<=PHONE_LINE else line.split('｜',1)[:1]+['  '+line.split('｜')[-1]]
-                if item.get('place'):lines.append('  📍 '+item['place'])
+                if focus.place_text(item):lines.append('  📍 '+focus.place_text(item))
                 source=raw.get(item['key'],{})
                 # The question sheet of "HW#3" is its PDF; keep attachments right under the due date before long text.
                 for file in files_of(source):lines.append('  📎 '+file['name'])
@@ -788,8 +794,14 @@ def read_attachment(config,workflow,name,title='',query='',*,run=None,now=None,l
     import attachment_index,vision
     q=(query or '').strip()
     if re.fullmatch(r'(?:我自己|我|本人|自己)的?(?:學號|姓名|名字|序號|座號|座位|組別|成績|分數)?|學號|序號|座號|座位',q):
-        # "我的序號" is never printed in a roster; the owner's student number is.
-        q=owner(workflow).get('student_no') or owner(workflow).get('name') or q
+        # "我的序號" is never printed in a roster; the owner's student number is, or in some group lists only the name.
+        me=owner(workflow);first=None
+        for own in (me.get('student_no'),me.get('name')):
+            if not own:continue
+            got=read_attachment(config,workflow,name,title,own,run=run,now=now,look_fn=look_fn)
+            if got.get('matches') or got.get('error'):return got
+            first=first or got
+        if first:return first
     q_low=q.lower()
     primary_terms,expanded_terms=attachment_index.expand_search_terms(q)
 

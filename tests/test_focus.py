@@ -111,6 +111,40 @@ class ExamReminderTests(Case):
         self.post('a4','12/21、12/22 期末考','電磁學（三）',published=T('20','09:00')) # two days
         self.assertEqual([x.get('due_at') for x in self.rows(T('20','23:00'))],[None]*4)
 
+    def test_numbers_that_only_look_like_dates_are_ignored(self):
+        # Review 12/24: in December "1.5 小時" became an exam on 1/5.
+        texts=('期末考 1.5 小時','期末考範圍 1.2 節','期末考佔 1/3','期末考 2025/12/28','期末考 114/12/28','期末考 1/2/3')
+        for n,title in enumerate(texts):self.post('a'+str(n),title,'課'+str(n),published=T('20','09:00'))
+        self.assertEqual({x['title']:x.get('due_at') for x in self.rows(T('20','23:00')) if x.get('due_at')},{})
+        for n,title in enumerate(('期末考 115/12/28','期末考 2026.12.28','期末考 12.28(一)','期末考 12月28日')):self.post('b'+str(n),title,'乙'+str(n),published=T('20','09:00'))
+        self.assertEqual([focus.due_day(x).isoformat() for x in self.rows(T('20','23:00')) if x.get('due_at')],['2026-12-28']*4)
+
+    def test_notice_does_not_reopen_an_exam_that_is_over_or_done(self):
+        # Review 12/24: a date-only notice (until 23:59) replaced the finished TronClass exam.
+        native=dict(id='e1',kind='exam',title='第九次考試',course='中華服飾設計與文化',due_at=T('28','15:40'),submitted=False,closed=False)
+        self.w.ingest('tronclass','exam',[native],complete=True)
+        self.post('a1','12/28 考試提醒','中華服飾設計與文化',due=T('28','00:00'),quote='12/28')
+        row=self.rows(T('28','12:00'))
+        self.assertEqual([(x['title'],x['due_at'],x['notices']) for x in row],[('第九次考試',T('28','15:40'),2)])
+        self.assertEqual(focus.visible(self.rows(T('28','16:00')),focus.local(T('28','16:00'))),[])
+        self.w.ingest('tronclass','exam',[dict(native,submitted=True)],complete=True)
+        self.assertEqual(focus.visible(self.rows(T('28','12:00')),focus.local(T('28','12:00'))),[])
+
+    def test_date_only_notice_is_compared_on_its_own_day(self):
+        self.homework('h1','作業5',T('15','00:00')) # TronClass writes "end of 12/14" this way
+        self.post('a2','補充','作業系統',due=T('14','00:00'),quote='12/14',alias_of='tronclass|h1',action='交作業')
+        self.assertNotIn('deadline_conflicts',self.w.agenda(now=T('10','08:00'))[0])
+        self.post('a3','更正','作業系統',due=T('13','00:00'),quote='12/13',alias_of='tronclass|h1',action='交作業')
+        self.assertIn('deadline_conflicts',self.w.agenda(now=T('10','08:00'))[0])
+
+    def test_overview_file_agrees_with_the_card(self):
+        from operations import export_agenda
+        self.post('a1','再提醒12/18期末考筆試','國際關係與亞太現勢',due=T('18','00:00'),quote='12/18');self.homework('h1','作業4',T('19','00:00'))
+        page=lambda now:export_agenda(self.w,now=now,slots=publisher.timetable(self.config,now)).read_text(encoding='utf-8')
+        text=page(T('18','09:00'))
+        self.assertIn('12/18（沒寫幾點）',text);self.assertIn('12/18 24:00',text);self.assertIn('平常 10:10–12:00・ES517',text)
+        after=page(T('18','12:30')).split('## 過期／已關閉項目')[1];self.assertIn('期末考：12/18（沒寫幾點）；考試時間已過',after);self.assertNotIn('23:59',after)
+
     def test_explicit_midnight_and_tronclass_midnight_are_kept(self):
         self.post('a1','線上測驗','體育',due=T('19','00:00'),quote='12/18 24:00 前',action='完成線上測驗')
         self.homework('h1','作業4',T('19','00:00'))
@@ -205,6 +239,15 @@ class EveningTests(Case):
         self.assertEqual(self.night(T('24','21:00'))[1],'🌙 明天 12/25（五）\n🎉 行憲紀念日（放假一日），不用上課')
         self.assertEqual(self.night(T('25','21:00')),('nothing_tomorrow','')) # Saturday
         self.assertEqual(self.night(T('26','20:55'))[0],'waiting_evening')
+
+    def test_notification_marks_an_unchecked_exam_and_mixed_classes(self):
+        self.post('a1','期末考',due=T('28','09:10'),quote='12/28 ES805')
+        def caption(now):
+            calendar=brief.calendar(self.config,'',now=now);plan=evening.plan(self.rows(now),calendar,focus.local(now))
+            return evening.caption(plan,publisher.item_label,brief.short_course)
+        self.assertIn('考試 09:10 固態物理｜期末考（ES805，待核對）',caption(T('27','21:00')))
+        plan=dict(day=focus.local(T('28','09:00')).date(),exams=[],due=[],off='',classes=[dict(name='甲',time='09:10–10:00',note='停課：x',cancelled=True),dict(name='乙',time='13:40–15:30',note=evening.UNSURE['exam_period'],cancelled=False)])
+        self.assertIn('平常有 2 堂課，有的停課、有的未確認',evening.caption(plan,publisher.item_label,brief.short_course))
 
     def test_partial_suspension_and_ordinary_day(self):
         self.assertIn('• 18:40 電磁學\n  停課：子夜彌撒晚上停課',self.night(T('23','21:00'))[1])
@@ -304,8 +347,19 @@ class ButtonTests(Case):
 
     def test_later_never_falls_at_night_or_after_the_deadline(self):
         at=lambda code,now,due:buttons.remind_at(code,focus.local(now),dict(starts=due))
-        self.assertEqual(at('3h',T('20','23:00'),T('28','09:10')).isoformat(),T('21','07:00'))
+        self.assertEqual(at('3h',T('20','19:59'),T('28','09:10')).isoformat(),T('20','22:59'))
+        for asked in ('20:00','20:30','23:00'):self.assertIsNone(at('3h',T('20',asked),T('28','09:10')),asked) # 23:00 or later
+        self.assertIsNone(at('am',T('27','21:00'),'2026-12-28')) # a bare date is that day's start
         self.assertIsNone(at('am',T('27','21:00'),T('28','07:30')));self.assertIsNone(at('pm',T('27','21:00'),None))
+
+    def test_only_times_still_possible_are_offered(self):
+        # Live 12/24 22:02: 「今晚 8 點」 was offered although it had passed.
+        now=T('27','08:00');row=[x for x in self.rows(now) if x['exam']];card=buttons.store(self.w,row,publisher.item_label,now=now)
+        offered=lambda at:[b['text'] for r in buttons.press(self.w,card+':s:0',now=at)[1]['inline_keyboard'] for b in r]
+        self.assertEqual(offered(T('27','12:00')),['3 小時後','今晚 8 點','明早 8 點','‹ 返回'])
+        self.assertEqual(offered(T('27','22:00')),['明早 8 點','‹ 返回'])
+        self.assertEqual(offered(T('28','08:30')),['✅ 做完了','🙅 不用管','⏰ 晚點提醒']) # nothing left to choose: keep the buttons
+        self.assertIn('來不及',buttons.press(self.w,card+':s:0',now=T('28','08:30'))[0])
 
     def test_single_item_needs_no_question_and_old_or_broken_buttons_answer(self):
         now=T('27','08:00')
@@ -366,6 +420,19 @@ class OwnerTests(Case):
         self.w.set_attachment_index('f2',item_key='x',course='量子物理(一)',filename='座位.jpg',kind='image',status='ok',content='| 排 | 左 | 右 |\n|---|---|---|\n| **1** | 400000001 | 400000002 |')
         self.assertEqual(brief.owner_rows(self.w,'量子物理(一)'),[dict(file='座位.jpg',row='| **1** | 400000001 | 400000002 |',head='| 排 | 左 | 右 |',serial='',by_number=True)])
 
+    def test_group_or_seat_number_is_not_called_a_serial(self):
+        # Review 12/24: the first number of a group list is the group.
+        self.w.set_attachment_index('g1',item_key='x',course='體育',filename='分組名單.pdf',kind='pdf',status='ok',content='組別 學號 姓名\n3   400000001 王小明')
+        self.w.set_attachment_index('g2',item_key='x',course='體育',filename='期中考.pdf',kind='pdf',status='ok',content='3   400000001 王小明\n甲\n7   400000001 王小明')
+        self.assertEqual([(x['serial'],x['row']) for x in brief.owner_rows(self.w,'體育')],[('','3 400000001 王小明'),('','7 400000001 王小明'),('','3 400000001 王小明')])
+
+    def test_file_with_only_the_name_is_searched_by_name(self):
+        self.posts['announcement']=[dict(id='a1',kind='announcement',title='分組',course='體育',description='見附件',source_requirements=dict(attachments=[dict(id='f9',name='分組.pdf')]))]
+        self.w.ingest('tronclass','announcement',self.posts['announcement'],complete=True)
+        self.w.set_attachment_index('f9',item_key='tronclass|a1',course='體育',filename='分組.pdf',kind='pdf',status='ok',content='第三組 王小明 李四')
+        found=brief.read_attachment(self.config,self.w,'體育','分組','我的組別',now=T('18','10:19'))
+        self.assertTrue(found['matches'],found);self.assertIn('第三組 王小明',found['text'])
+
     def test_same_name_without_the_number_is_marked_and_absence_is_said(self):
         self.w.set_attachment_index('f3',item_key='x',course='體育',filename='分組.pdf',kind='pdf',status='ok',content='第三組 王小明 李四')
         self.homework('h2','分組作業',T('30','23:59'),'體育');self.homework('h3','作業',T('30','23:59'),'相對論')
@@ -395,6 +462,28 @@ class TickTests(Case):
             with self.assertRaises(KeyError):academic.tick(dict(self.config,delivery_enabled=True),self.w)
         self.assertEqual(order[-3:],['digest','health','publish'])
         self.assertEqual(self.w.get_meta('last_tick')['evening'],{'state':'failed','error':'KeyError'})
+
+
+class LateNightTests(Case):
+    def test_after_eleven_only_what_cannot_wait_is_sent(self):
+        # Review 12/24: a computer started at 23:30 sent the whole daily card in the night.
+        self.homework('h1','作業7',T('28','23:59'))
+        self.assertEqual(self.digest(T('27','23:30'))[0],'waiting_daily_window')
+        self.homework('h2','作業8',T('28','09:00')) # due before noon and never mentioned
+        self.assertIn('作業8',self.digest(T('27','23:35'))[1].texts[0])
+
+    def test_last_hour_of_a_deadline_still_rings_and_later_does_not(self):
+        self.homework('h1','作業7',T('27','23:59'));self.digest(T('27','08:00'))
+        key=self.homework('h2','作業8',T('30','23:59'));self.w.mark([key],'later',until=T('27','22:50'),now=T('27','20:00'))
+        text=self.digest(T('27','23:10'))[1].texts[0];self.assertIn('今天 23:59',text)
+        self.w.mark([key],'later',until=T('28','22:59'),now=T('28','20:00'));self.digest(T('28','08:00'))
+        self.assertEqual(self.digest(T('28','23:10'))[1].texts,[])
+
+    def test_later_works_for_an_item_without_a_date(self):
+        self.post('a1','讀長文',action='讀長文');self.w.mark(['tronclass|a1'],'later',until=T('27','18:00'),now=T('27','12:00'));self.digest(T('27','08:00'))
+        clock=focus.local(T('27','18:00'));text=self.digest(T('27','18:00'))[1].texts[0]
+        self.assertIn('讀長文',text)
+        self.assertIn('日期未確認',publisher.digest_caption(self.rows(T('27','18:00')),clock,header='x',shown=5,urgent_keys={'tronclass|a1'}))
 
 
 class QuietNightTests(unittest.TestCase):

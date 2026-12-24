@@ -131,7 +131,7 @@ def system_courses(workflow,text):
     return sorted(hits)
 
 
-def course_prefetch(workflow,text):
+def course_prefetch(workflow,text,slots=None):
     import brief
     courses=mentioned_courses(workflow,text) or system_courses(workflow,text)
     if not courses:return ''
@@ -140,7 +140,7 @@ def course_prefetch(workflow,text):
         query=(text or '')
         for other in sorted(courses,key=lambda n:-len(brief.bare(n))):query=re.sub(re.escape(brief.bare(other)),' ',query,flags=re.I)
         query=re.sub(r'\s+',' ',query).strip()
-        try:found=brief.course(workflow,name,query=query)
+        try:found=brief.course(workflow,name,query=query,slots=slots)
         except Exception as exc:
             out+='\n（已嘗試先搜尋「'+name+'」但失敗：'+type(exc).__name__+'；請改用 action=course 再查一次，查完才可回報。）'
             continue
@@ -206,6 +206,7 @@ def register(ctx):
     config,workflow=load(Path(__file__).with_name('config.json'))
     human_turns=OrderedDict();lock=RLock()
     import vision
+    from publisher import timetable
     # Photos are cached under the profile; downloaded TronClass attachments live under state/attachments.
     image_roots=([Path(config.get('hermes_root',''))/'profiles/commander/cache'] if config.get('hermes_root') else [])+[Path(config.get('state_dir') or workflow.root)/'attachments']
     recent_images={};recent_leave_drafts={};looker=vision.Looker(image_roots)
@@ -240,7 +241,7 @@ def register(ctx):
         except Exception:pass
         if academic_question(workflow,str(user_message)):
             agenda=workflow.agenda()
-            try:context+=course_prefetch(workflow,str(user_message))+'\n'
+            try:context+=course_prefetch(workflow,str(user_message),slots=timetable(config))+'\n'
             except Exception:pass
             context+='學業總待辦由 academic_workflow 工具查詢。先查同一份紀錄再回答，不重建來源已有的任務；準備產物與本人完成分開。最新來源紀錄有 '+str(len(agenda))+' 項。'+BRIEF_RULE+COURSE_RULE
             if getattr(platform,'value',platform)=='telegram':context+=PHONE_FORMAT
@@ -262,7 +263,7 @@ def register(ctx):
                     result['reply']=built.get('reply','')
             elif action=='course':
                 import brief
-                result=brief.course(workflow,args.get('key',''),query=args.get('text','') or args.get('query',''))
+                result=brief.course(workflow,args.get('key',''),query=args.get('text','') or args.get('query',''),slots=timetable(config))
             elif action=='calendar':
                 import brief
                 result=brief.calendar(config,args.get('text','') or args.get('key',''))

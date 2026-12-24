@@ -188,27 +188,32 @@ def verify_with(model):
 NO_MATERIAL_ACTIONS={'先閱讀準備材料，再完成本人作答／實作':'完成作答／實作並提交','使用複習材料練習；本人參加考試':'複習並參加考試'}
 
 
-def export_agenda(workflow,*,now=None,native=None,preparation=True):
+def export_agenda(workflow,*,now=None,native=None,preparation=True,slots=None):
     clock=iso(now);directory=workflow.root/'exports';directory.mkdir(parents=True,exist_ok=True)
     import focus
     items=workflow.agenda(now=now);sources=workflow.sources()
     moment=datetime.fromisoformat(clock)
-    rows=focus.tidy(items,now=clock)
+    rows=focus.tidy(items,slots=slots,now=clock)
     active=[x for x in rows if not x['human_complete'] and x['human_state'] not in {'past_exam','closed'} and not (x['human_state']=='overdue' and x.get('due_at') and datetime.fromisoformat(x['due_at'])<moment-timedelta(days=7))]
     historical=[x for x in rows if not x['human_complete'] and x not in active]
     def cell(value):return str(value or '').replace('|','／').replace('\n',' ')
     def date(value):return datetime.fromisoformat(value).strftime('%m/%d %H:%M') if value else '待確認'
+    def deadline(item):
+        if not item.get('due_at'):return '待確認'
+        if item.get('all_day'):return focus.due_day(item).strftime('%m/%d')+'（沒寫幾點）'
+        shown=date(item['due_at'])
+        return focus.due_day(item).strftime('%m/%d')+' 24:00' if shown.endswith(' 00:00') else shown # same as on the card
     lines=['# 學業總覽','',f'更新：{moment.strftime("%Y/%m/%d %H:%M")}（台灣時間）','',
         '**這份表記錄來源狀態與準備進度；學習、實驗、考試與正式提交仍由本人完成。**','',
         '| 課程／項目 | 期限（台灣） | 來源狀態 | 本人下一步 |','|---|---|---|---|']
     for item in active:
-        due=(focus.due_day(item).strftime('%m/%d')+'（沒寫幾點）' if item.get('all_day') else date(item.get('due_at')))+('，公告推導待核對' if item.get('confidence')=='needs_check' and item.get('due_at') else '')
+        due=deadline(item)+('，公告推導待核對' if item.get('confidence')=='needs_check' and item.get('due_at') else '')
         title=(item.get('course','')+'／'+item['title']).replace('|','／').replace('\n',' ')
         if item.get('url'):title='['+title+']('+item['url']+')'
         state={'open':'待處理','overdue':'期限已過，確認補救方式'}.get(item['human_state'],'待核對')
         action=item['next_action']
         if not preparation:action=NO_MATERIAL_ACTIONS.get(action,action) # never point to materials that are not made
-        if item.get('place'):action='地點 '+item['place']+'；'+action
+        if focus.place_text(item):action='地點 '+focus.place_text(item)+'；'+action
         lines.append('| '+title+' | '+due+' | '+state+' | '+cell(action)+' |')
     if not active:lines.append('| 目前沒有已確認的未完成項目 | — | 以查詢範圍為準 | 查看下方來源限制 |')
     lines+=['','## 準備與時程','',
@@ -245,7 +250,7 @@ def export_agenda(workflow,*,now=None,native=None,preparation=True):
         lines.append('- '+cell(item.get('course'))+'／'+cell(item['title'])+'：'+label+'。')
     if historical:
         lines+=['','## 過期／已關閉項目','', '這些項目保留供核對，不推定你已經參加、完成或提交。','']
-        for item in historical:lines.append('- '+cell(item.get('course'))+'／'+cell(item['title'])+'：'+date(item.get('due_at'))+'；'+('你按了「不用管」' if item.get('owner_mark')=='ignored' else {'past_exam':'考試時間已過','closed':'來源標示已關閉','overdue':'期限已過'}.get(item['human_state'],'待核對'))+'。')
+        for item in historical:lines.append('- '+cell(item.get('course'))+'／'+cell(item['title'])+'：'+deadline(item)+'；'+('你按了「不用管」' if item.get('owner_mark')=='ignored' else {'past_exam':'考試時間已過','closed':'來源標示已關閉','overdue':'期限已過'}.get(item['human_state'],'待核對'))+'。')
     if preparation:
         lines+=['','## 自動處理方式','','```mermaid','flowchart LR','  A[課程與學業信件] --> B[共同待辦與期限]','  B --> C[背景準備材料]','  C --> D[獨立驗證]','  D --> E[彙整與送達確認]','  E --> F[本人學習 實作 考試 提交]','```','', '同一項目更新沿用同一張工作卡。驗證最多退回一次；通知以每日摘要為主，已確認期限將近才增加有限提醒。']
     else:lines+=['','## 自動處理方式','','課程與學業信件整理成同一份待辦與期限；通知以每日摘要為主，已確認期限將近才增加有限提醒。']

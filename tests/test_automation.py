@@ -164,8 +164,8 @@ class HealthTests(unittest.TestCase):
         workflow=AcademicWorkflow(fixture_root());config={'delivery_enabled':True};transport=sent_ok()
         states=[scheduler_outcome(workflow,config,ok=False,error_type='KeyError',now='2026-11-09T09:0'+str(n)+':00+08:00',transport=transport)['state'] for n in range(5)]
         self.assertEqual(states,['counted','counted','alert_sent','already_alerted','already_alerted'])
-        self.assertEqual(scheduler_outcome(workflow,config,ok=True,transport=transport)['state'],'recovery_sent')
-        self.assertEqual(scheduler_outcome(workflow,config,ok=True,transport=transport)['state'],'ok')
+        self.assertEqual(scheduler_outcome(workflow,config,ok=True,now='2026-11-09T10:00:00+08:00',transport=transport)['state'],'recovery_sent')
+        self.assertEqual(scheduler_outcome(workflow,config,ok=True,now='2026-11-09T10:05:00+08:00',transport=transport)['state'],'ok')
         self.assertEqual(len(transport.texts),2)
 
 

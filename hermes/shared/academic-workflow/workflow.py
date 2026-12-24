@@ -203,11 +203,11 @@ class AcademicWorkflow:
             if item.get('kind') in {'forum','material'} and annotation.get('actionable') is not True:continue
             if item.get('needs_interpretation') and annotation.get('actionable') is not True:continue
             item.update(annotation)
+            focus.normalize(item) # first: "12/14" without a time must be 12/14 when related notices are compared
             related=[x for x in inbox if (x.get('annotation') or {}).get('alias_of')==item['key']]
             # "12/14 考試" without a time does not contradict the exam entry at 12/14 15:40.
             conflicts=sorted({x['annotation']['due_at'] for x in related if x['annotation'].get('due_at') and x['annotation']['due_at']!=item.get('due_at')
                 and not focus.same_deadline(item,x['annotation'])})
-            focus.normalize(item)
             revision=digest([item['source_revision'],annotation,conflicts])
             if conflicts:item['deadline_conflicts']=conflicts
             due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
