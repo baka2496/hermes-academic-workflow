@@ -87,8 +87,9 @@ def caption(p,label,short_course):
     sure=[c for c in p['classes'] if not c['note']]
     if sure:parts.append(('有 '+str(len(sure))+' 堂課，' if len(sure)>1 else '')+sure[0]['time'].partition('–')[0]+' '+short_course(sure[0]['name'])+(' '+sure[0]['location'] if sure[0].get('location') else ''))
     elif p['classes']:
-        notes=list(dict.fromkeys(c['note'] for c in p['classes']))
-        parts.append('平常有 '+str(len(p['classes']))+' 堂課，'+(notes[0] if len(notes)==1 else '有的停課、有的未確認'))
+        notes=list(dict.fromkeys(c['note'] for c in p['classes']));cancelled={bool(c['cancelled']) for c in p['classes']}
+        parts.append('平常有 '+str(len(p['classes']))+' 堂課，'+(notes[0] if len(notes)==1 else '有的停課、有的未確認' if len(cancelled)==2
+            else '全部停課' if True in cancelled else '有沒有課未確認'))
     if p['due']:parts.append(str(len(p['due']))+' 項明天截止')
     return header(p)+'\n'+'\n'.join('• '+x for x in parts)
 

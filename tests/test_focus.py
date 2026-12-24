@@ -119,6 +119,12 @@ class ExamReminderTests(Case):
         for n,title in enumerate(('期末考 115/12/28','期末考 2026.12.28','期末考 12.28(一)','期末考 12月28日')):self.post('b'+str(n),title,'乙'+str(n),published=T('20','09:00'))
         self.assertEqual([focus.due_day(x).isoformat() for x in self.rows(T('20','23:00')) if x.get('due_at')],['2026-12-28']*4)
 
+    def test_around_a_date_is_still_a_date(self):
+        # Review 12/24: 「約」 before a date is "around", not a share of the grade.
+        for n,title in enumerate(('期末考約 12/28','期末考約在12/28','期末考約 12月28日','期末考約 2026/12/28')):self.post('d'+str(n),title,'丁'+str(n),published=T('20','09:00'))
+        self.post('e1','期末考約佔 1/3','戊',published=T('20','09:00'))
+        self.assertEqual([focus.due_day(x).isoformat() for x in self.rows(T('20','23:00')) if x.get('due_at')],['2026-12-28']*4)
+
     def test_notice_does_not_reopen_an_exam_that_is_over_or_done(self):
         # Review 12/24: a date-only notice (until 23:59) replaced the finished TronClass exam.
         native=dict(id='e1',kind='exam',title='第九次考試',course='中華服飾設計與文化',due_at=T('28','15:40'),submitted=False,closed=False)
@@ -144,6 +150,14 @@ class ExamReminderTests(Case):
         text=page(T('18','09:00'))
         self.assertIn('12/18（沒寫幾點）',text);self.assertIn('12/18 24:00',text);self.assertIn('平常 10:10–12:00・ES517',text)
         after=page(T('18','12:30')).split('## 過期／已關閉項目')[1];self.assertIn('期末考：12/18（沒寫幾點）；考試時間已過',after);self.assertNotIn('23:59',after)
+
+    def test_course_view_and_notification_show_the_same_class_time_and_room(self):
+        self.post('a1','再提醒12/18期末考筆試','國際關係與亞太現勢',due=T('18','00:00'),quote='12/18')
+        now=T('16','08:00');clock=focus.local(now);where='📍 平常 10:10–12:00・ES517'
+        self.assertIn(where,brief.course(self.w,'國際關係與亞太現勢',now=now,slots=publisher.timetable(self.config,now))['text'])
+        self.assertIn(where,publisher.digest_caption(self.rows(now),clock,header='x',shown=5)) # only in 接下來
+        self.assertIn(where,'\n'.join(publisher.digest_message(self.rows(now),clock,header='x',shown=5)))
+        self.assertEqual(publisher.digest_card_spec(self.rows(now),clock,header='x',shown=5)['sections'][0]['items'][0]['place'],where[2:].strip())
 
     def test_explicit_midnight_and_tronclass_midnight_are_kept(self):
         self.post('a1','線上測驗','體育',due=T('19','00:00'),quote='12/18 24:00 前',action='完成線上測驗')
@@ -247,7 +261,11 @@ class EveningTests(Case):
             return evening.caption(plan,publisher.item_label,brief.short_course)
         self.assertIn('考試 09:10 固態物理｜期末考（ES805，待核對）',caption(T('27','21:00')))
         plan=dict(day=focus.local(T('28','09:00')).date(),exams=[],due=[],off='',classes=[dict(name='甲',time='09:10–10:00',note='停課：x',cancelled=True),dict(name='乙',time='13:40–15:30',note=evening.UNSURE['exam_period'],cancelled=False)])
-        self.assertIn('平常有 2 堂課，有的停課、有的未確認',evening.caption(plan,publisher.item_label,brief.short_course))
+        said=lambda *classes:evening.caption(dict(plan,classes=[dict(plan['classes'][0],note=n,cancelled=c) for n,c in classes]),publisher.item_label,brief.short_course)
+        self.assertIn('平常有 2 堂課，有的停課、有的未確認',said(('停課：甲',True),('考試週未確認',False)))
+        self.assertIn('平常有 2 堂課，全部停課',said(('停課：甲',True),('停課：乙',True)))
+        self.assertIn('平常有 2 堂課，有沒有課未確認',said(('考試週未確認',False),('彈性週未確認',False)))
+        self.assertIn('平常有 2 堂課，停課：甲',said(('停課：甲',True),('停課：甲',True)))
 
     def test_partial_suspension_and_ordinary_day(self):
         self.assertIn('• 18:40 電磁學\n  停課：子夜彌撒晚上停課',self.night(T('23','21:00'))[1])

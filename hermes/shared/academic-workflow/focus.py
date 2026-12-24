@@ -24,7 +24,7 @@ ATTEND=re.compile(r'(?:參加|應考|應試)[^。；;，,]{0,30}?(?:'+EXAM_WORD+
 MIDNIGHT=re.compile(r'24\s*[:：]\s*00|(?<!\d)0{1,2}\s*[:：]\s*00|24\s*時|零時|午夜|凌晨|半夜')
 DATE=re.compile(r'(?<![\d/.])(?:(20\d\d|1[01]\d)[./年-])?(\d{1,2})([/.月])(\d{1,2})日?(?!\d|[./]\d)\s*(?:[（(](?:星期|週)?([一二三四五六日天])[）)])?')
 # "期末考佔 1/3": a share of the grade, not the 3rd of January.
-SHARE=re.compile(r'(?:佔|占|比例|比重|權重|約)[^，。,\s]{0,4}\s*$')
+SHARE=re.compile(r'(?:佔|占|比例|比重|權重)[^，。,\s]{0,4}\s*$')
 TODAY=re.compile(r'今天|今日|本日|當日')
 # 輔大 rooms look like ES805 or ES1017; a building plus number ("積健樓106") also counts.
 ROOM=re.compile(r'(?<![A-Za-z0-9])[A-Z]{2}\d{3,4}(?![0-9A-Za-z])|[\u4e00-\u9fff]{2,4}樓\s?[A-Z]{0,2}\d{3,4}')
@@ -84,7 +84,8 @@ def _title_day(item):
         for m in DATE.finditer(text):
             written,month,mark,number,weekday=m.groups()
             # "期末考 1.5 小時", "範圍 1.2 節": a point alone is a decimal, not a date.
-            if mark=='.' and not written and not weekday or SHARE.search(text[:m.start()]):continue
+            bare=not written and not weekday
+            if bare and (mark=='.' or mark=='/' and not m.group(0).rstrip().endswith('日') and SHARE.search(text[:m.start()])):continue
             years=(int(written)+(1911 if int(written)<1000 else 0),) if written else (published.year,published.year+1)
             for year in years:
                 try:day=date(year,int(month),int(number))
