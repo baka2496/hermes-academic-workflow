@@ -247,12 +247,9 @@ def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=
     if upcoming:
         sections.append(dict(kind='upcoming',label='接下來',items=[_card_due_parts(x,clock) for x in upcoming]))
     notes=[]
-    if left:notes.append('＋另有 '+str(left)+' 項（較晚或沒日期）')
     shown_items=late+soon+upcoming
     if any(x.get('deadline_conflicts') for x in shown_items):
         notes.append('⚠️ 日期矛盾：請核對原公告')
-    if any(x.get('confidence')=='needs_check' and not x.get('deadline_conflicts') for x in shown_items):
-        notes.append('＊待核對：日期讀自公告，請看原文')
     if packages:notes.append('📎 附 '+str(packages)+' 份準備材料')
     if gaps:notes.append('ℹ️ '+'、'.join(gaps)+' 沒讀完整，可能漏列')
     if parked:notes.append('ℹ️ '+str(parked)+' 項準備材料卡住')
@@ -267,7 +264,7 @@ def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=
         sections=sections,
         empty_text='目前沒有有日期的待辦',
         notes=notes,
-        footer_hint='要看全部，傳「最近有什麼事」給我',
+        footer_hint='另有 '+str(left)+' 項，傳「最近有什麼事」看全部' if left else '',
     )
 
 

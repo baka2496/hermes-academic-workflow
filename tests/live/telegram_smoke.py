@@ -102,10 +102,41 @@ def layout_problem(text,bold):
     bold={b.strip() for b in bold}
     for block in text.split('\n\n'):
         lines=[x.strip() for x in block.split('\n')]
-        times=[n for n,line in enumerate(lines) if n and WHEN.match(line)]
+        times=[n for n,line in enumerate(lines) if WHEN.match(line)]
+        if times[:1]==[0]:return '時間上面沒有項目名稱：'+lines[0]
         if len(times)>1:return '項目之間沒有空行：'+lines[times[1]-1]
         for n in times:
             if lines[n-1] not in bold:return '項目名稱沒有粗體：'+lines[n-1]
+        if not times and WHEN.search(block):return '名稱和時間擠在同一行：'+lines[0]
+
+
+def brief_problem(text,bold):
+    """12/25 the owner on a title, a lone "接下來" and closing notes that repeated the first line: "沒有必要"."""
+    if not text.startswith('14 天內'):return '第一行不是結論，前面多加了東西'
+    extra=[w for w in ('學業待辦（','＊待核對','＋另有','要看全部','項沒日期') if w in text]
+    # Only a heading line counts (a title may contain the words), and only when no other list stands above it.
+    heading=re.search(r'(?m)^(?:📅\s*)?接下來\s*$',text)
+    if heading and not re.search('今天、明天|已過期・',text[:heading.start()]):extra.append('接下來')
+    if extra:return '又出現多餘的標題或說明：'+'、'.join(extra)
+    undated=text.partition('📝 沒寫期限\n')[2].partition('\n\n🧳')[0].partition('\n\n⚠️')[0]
+    for block in filter(None,undated.split('\n\n')):
+        if block.split('\n')[0].strip() not in {b.strip() for b in bold}:return '項目名稱沒有粗體：'+block.split('\n')[0]
+    return layout_problem(text,bold)
+
+
+def rated(over):
+    """Names of the undated notices that are only counted in the list (or, with over, left out of it)."""
+    db=sqlite3.connect('file:'+(HERMES/'shared/academic-state/academic.db').as_posix()+'?mode=ro',uri=True)
+    try:rows=[json.loads(x[0]) for x in db.execute("select value from metadata where key like 'rating:%'")]
+    finally:db.close()
+    return sorted({x['label'] for x in rows if x.get('label') and bool(x['over'])==over and (over or x['importance']=='optional')})
+
+
+def named(name,text):
+    """Whether a reply mentions this item: its whole name, or most of it when reworded. Three shared characters
+    were not enough, two sign-ups share 報名."""
+    pairs=[name[i:i+2] for i in range(len(name)-1)]
+    return name in text or len(name)>3 and 3*sum(x in text for x in pairs)>=2*len(pairs)
 
 
 def cases(now):
@@ -156,9 +187,19 @@ def cases(now):
     # 12/25: the owner wanted text that is easy to read, not a picture, with a blank line between items.
     def brief_sent(r):
         if r['documents']:return '應該用文字回答，卻傳了圖片'
-        if '📚' not in r['text']:return '沒有 📚 清單'
-        return layout_problem(r['text'],r['bold'])
+        return brief_problem(r['text'],r['bold'])
     result.append(dict(name='近況清單',send='最近有什麼事',expect='text',check=brief_sent))
+    # 12/25: "那個 9 項沒日期到底是什麼". What the list only counts or leaves out must be explained when asked.
+    def explains(names):
+        def check(r):
+            if r['documents']:return '應該用文字回答，卻傳了檔案'
+            if '**' in r['text']:return '粗體符號 ** 直接露出來'
+            if 'only_if_asked' in r['text'] or 'treated_as_over' in r['text']:return '把內部欄位名稱講出來了'
+            missing=[n for n in names if not named(n,r['text'])]
+            return '沒講到：'+'、'.join(missing) if missing else None
+        return check
+    if rated(False):result.append(dict(name='近況清單追問有興趣再看',send='有興趣再看的是哪些',expect='text',check=explains(rated(False))))
+    if rated(True):result.append(dict(name='近況清單追問已經過了',send='哪些你當成已經過了所以沒列',expect='text',check=explains(rated(True))))
     # 12/12: "企業資源規劃NEO的密碼" got "use Vault" although the course handout states the default password.
     handout=course_password()
     if handout:

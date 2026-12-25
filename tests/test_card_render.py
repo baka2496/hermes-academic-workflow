@@ -188,6 +188,9 @@ class CardRenderTests(unittest.TestCase):
             self.assertIn(part, html)
             self.assertIn(part, text)
         self.assertEqual(card_render.build_card_text(dict(title='x', empty_text='沒事')), '**x**\n沒事')
+        lone = dict(spec, sections=[dict(kind='upcoming', label='接下來', items=[item(title='甲', due_text='今天 12:00')])], notes=[], footer_hint='')
+        self.assertEqual(card_render.build_card_text(lone), '**📚 今日學業**\n\n**甲**\n今天 12:00')
+        self.assertEqual(card_render.build_card_text(dict(lone, title='', lead='14 天內 1 項')), '14 天內 1 項\n\n**甲**\n今天 12:00')
 
     def test_bold_lines_reach_telegram_as_entities_at_the_right_place(self):
         plain, bold = publisher.styled('**📚 今日學業**\n📅 接下來\n**固態物理｜期末考**\n2**3 不是粗體')
@@ -232,7 +235,22 @@ class CardRenderTests(unittest.TestCase):
         self.assertIn('沒有空行：作業系統｜作業1', smoke.layout_problem(said.replace('\n\n作業系統｜作業1', '\n作業系統｜作業1'), bold))
         self.assertIn('沒有粗體：作業系統｜作業1', smoke.layout_problem(said, [b for b in bold if '作業1' not in b] + ['接下來']))
         self.assertIn('**', smoke.layout_problem('**作業**\n今天 12:00', []))
-        self.assertIsNone(smoke.layout_problem('目前沒有待辦。\n\n📚 學業待辦（14 天內）\n14 天內沒有有日期的待辦', []))
+        self.assertIn('沒有項目名稱', smoke.layout_problem('作業1\n\n今天 12:00', ['作業1']))
+        self.assertIn('擠在同一行', smoke.layout_problem('14 天內 1 項\n\n作業1・今天 12:00', []))
+        self.assertIsNone(smoke.layout_problem('14 天內沒有截止項目', []))
+        self.assertTrue(smoke.named('問卷', '有興趣再看：問卷'))
+        self.assertTrue(smoke.named('報名校園健走活動', '校園健走活動（12/16 結束）'))
+        self.assertFalse(smoke.named('報名校園健走', '有興趣再看：報名趣味賽'))
+        good = '14 天內 1 項\n\n甲｜作業\n12/28（一）・還有 3 天'
+        self.assertIsNone(smoke.brief_problem(good, ['甲｜作業']))
+        self.assertIsNone(smoke.brief_problem(good.replace('\n\n', '\n\n⏰ 今天、明天\n乙\n今天 12:00\n\n📅 接下來\n'), ['甲｜作業', '乙']))
+        self.assertIsNone(smoke.brief_problem(good.replace('甲｜作業', '甲｜接下來的作業'), ['甲｜接下來的作業']))
+        undated = good + '\n\n📝 沒寫期限\n乙｜補測\n重要\n\n丙｜填表'
+        self.assertIsNone(smoke.brief_problem(undated, ['甲｜作業', '乙｜補測', '丙｜填表']))
+        self.assertIsNone(smoke.brief_problem(undated + '\n\n⚠️ 日期或紀錄矛盾：請核對原始資料', ['甲｜作業', '乙｜補測', '丙｜填表']))
+        self.assertIn('沒有粗體：丙', smoke.brief_problem(undated, ['甲｜作業', '乙｜補測']))
+        for bad in (good.replace('14 天內 1 項', '14 天內 1 項，另有 9 項沒日期'), undated.replace('\n\n甲', '\n\n📅 接下來\n甲'), good.replace('\n\n', '\n\n📅 接下來\n'), good.replace('\n\n', '\n\n📚 學業待辦（14 天內）\n'), good + '\n\n＊待核對：看原文', '最近有 1 項待辦。\n\n' + good):
+            self.assertIsNotNone(smoke.brief_problem(bad, ['甲｜作業']), bad)
 
     def test_utc_midnight_and_urgent_edge_cases(self):
         clock = datetime(2026, 12, 7, 8, 0, tzinfo=TAIPEI)

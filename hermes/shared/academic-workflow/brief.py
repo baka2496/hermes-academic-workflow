@@ -83,13 +83,15 @@ PHONE_LINE=21 # characters per line in the owner's iPhone Telegram
 
 def academic(workflow,clock,days,slots=None):
     import focus
-    shown,later,undated,overdue=[],0,0,[]
+    shown,later,undated=[],0,[]
     tomorrow=clock.date()+timedelta(days=1)
     for item in focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock):
         if item.get('human_state')!='open':
-            if item.get('human_state')=='overdue' and item.get('due_at'):overdue.append(item)
-            continue
-        if not item.get('due_at'):undated+=1;continue
+            if item.get('moot'):undated.append(undated_row(item))
+            # Late homework was collected here but never shown, while the daily digest did list it. Same rule now:
+            # a confirmed date, at most a week ago.
+            if item.get('human_state')!='overdue' or not item.get('due_at') or not focus.visible([item],clock):continue
+        if not item.get('due_at'):undated.append(undated_row(item));continue
         due=datetime.fromisoformat(item['due_at'])
         if due-clock>timedelta(days=days):later+=1;continue
         course=short_course(item.get('course'))
@@ -108,6 +110,14 @@ def academic(workflow,clock,days,slots=None):
             when=shown_when,countdown=cd,overdue=is_overdue,urgent=bool(near),
             tentative=tentative,conflict=conflict,place=focus.place_text(item)))
     return sorted(shown,key=lambda x:x['due']),later,undated
+
+
+def undated_row(item):
+    """A task whose notice gives no date. Without a rating yet (or for real homework) it counts as something to do."""
+    course=short_course(item.get('course'));title=item.get('label') or short_title(item.get('title',''),item.get('course') or '')
+    real=item.get('kind') in {'homework','exam'}
+    return dict(course=course,title=title,importance='must' if real else item.get('importance') or 'should',over=bool(item.get('moot')),
+        why=item.get('why_over') or item.get('rating_reason') or '')
 
 
 def dates_in(text):
@@ -153,6 +163,8 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
         return dict(course=x.get('course',''),title=x.get('title') or x.get('name',''),
             due_text=x.get('when',''),countdown=x.get('countdown',''),place=x.get('place',''),
             tentative=bool(x.get('tentative')),conflict=bool(x.get('conflict')),kind=kind)
+    named=sorted((x for x in undated if not x['over'] and x['importance']!='optional'),key=lambda x:x['importance']!='must')
+    optional=sum(1 for x in undated if not x['over'] and x['importance']=='optional')
     sections=[]
     if overdue:
         sections.append(dict(kind='overdue',label='已過期・還沒完成',items=[_row(x,'overdue') for x in overdue]))
@@ -160,6 +172,10 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
         sections.append(dict(kind='urgent',label='今天、明天',items=[_row(x,'urgent') for x in urgent]))
     if upcoming:
         sections.append(dict(kind='upcoming',label='接下來',items=[_row(x,'upcoming') for x in upcoming]))
+    # 12/25 the owner on "9 項沒日期": "到底是什麼". Names instead of a number; only what is optional is counted.
+    if named:
+        sections.append(dict(kind='later',icon='📝',label='沒寫期限',items=[dict(course=x['course'],title=x['title'],
+            due_text='重要' if x['importance']=='must' else '',countdown='',tentative=False,conflict=False,kind='later') for x in named]))
     if trips_enabled:
         if trips_list is None:
             sections.append(dict(kind='later',icon='🧳',label='旅遊',items=[dict(course='旅遊',title='旅遊紀錄讀不到（未確認）',due_text='',countdown='',tentative=True,conflict=False,kind='later')]))
@@ -174,12 +190,10 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
     notes=[]
     extra=[]
     if later:extra.append(str(later)+' 項較晚')
-    if undated:extra.append(str(undated)+' 項日期待確認')
+    if optional:extra.append(str(optional)+' 項有興趣再看')
     if extra:notes.append('＋另有 '+'、'.join(extra))
     if any(x.get('conflict') for x in items) or (trips_enabled and trips_list and any(t.get('problems') for t in trips_list)):
         notes.append('⚠️ 日期或紀錄矛盾：請核對原始資料')
-    if any(x.get('tentative') and not x.get('conflict') for x in items):
-        notes.append('＊待核對：日期讀自公告，請看原文')
     if trips_enabled and trips_list==[]:notes.append('🧳 沒有進行中的旅遊')
     subtitle='共 '+str(len(items))+' 項待辦' if items else '目前 '+str(days)+' 天內沒有截止項目'
     return dict(
@@ -217,10 +231,20 @@ def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
                 reply='回覆時先用一句簡短結論點出最近待辦，再單獨一行寫 MEDIA:檔案路徑 傳送深色待辦卡片；若沒有圖片再照貼 text 全文。'
         except Exception as exc:
             import logging;logging.getLogger(__name__).warning('brief card render failed: %s',exc)
-    # The question was just asked, so the text leaves out the card's closing hint. With only trips listed it
-    # still says that no schoolwork is due.
-    out=dict(text=card_render.build_card_text(dict(spec,footer_hint='',lead='' if items or not spec['sections'] else spec['subtitle'])),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
-        academic_later=later,academic_undated=undated,trips=found,trips_enabled=include_trips,generated_at=clock.isoformat(timespec='minutes'))
+    # The answer is one line with the counts, then the list. 12/25 the owner on a title and closing notes that
+    # repeated that line: "這個好像沒有必要".
+    late=sum(1 for x in items if x['overdue'])
+    optional=[x for x in undated if not x['over'] and x['importance']=='optional']
+    # Worded to fit one line on the phone, or broken where it reads well: a single character used to wrap.
+    more='、'.join((['較晚 '+str(later)+' 項'] if later else [])+(['有興趣再看 '+str(len(optional))+' 項'] if optional else []))
+    lead=(str(days)+' 天內 '+str(len(items)-late)+' 項'+('、過期 '+str(late)+' 項' if late else '') if items else str(days)+' 天內沒有截止項目')
+    if more:lead+=('，' if width(lead+'，'+more)<=PHONE_LINE else '\n')+more
+    out=dict(text=card_render.build_card_text(dict(spec,title='',lead=lead,empty_text='',footer_hint='',notes=[n for n in spec['notes'] if not n.startswith('＋另有')])),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
+        academic_later=later,trips=found,
+        # Not in the text; for "那 1 項是什麼" and "哪些你當成過了".
+        optional=[{k:x[k] for k in ('course','title','why')} for x in optional],
+        treated_as_over=[{k:x[k] for k in ('course','title','why')} for x in undated if x['over']][-12:],
+        trips_enabled=include_trips,generated_at=clock.isoformat(timespec='minutes'))
     if files:
         out['files']=files
         out['reply']=reply
@@ -424,7 +448,7 @@ def course(workflow,name,*,now=None,announcements=3,query='',slots=None):
                 author=(post.get('source_requirements') or {}).get('author') or (post.get('source_ref') or {}).get('author') or '未確認'
                 lines.append('• '+stamp+' '+short_title(post.get('title'),title)+'（發文者：'+str(author)+'）')
                 for file in files_of(post):lines.append('  📎 '+file['name'])
-        open_items=[x for x in focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock) if x.get('course')==title and x.get('human_state')=='open']
+        open_items=[x for x in focus.visible(focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock),clock) if x.get('course')==title and x.get('human_state') in {'open','overdue'}]
         if open_items:
             lines.append('📝 待辦')
             shown_open=sorted(open_items,key=lambda x:x.get('due_at') or '9999')[:5]
@@ -432,7 +456,7 @@ def course(workflow,name,*,now=None,announcements=3,query='',slots=None):
             desc_limit=min(1500,max(300,2400//max(1,non_ann)))
             for item in shown_open:
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
-                line='• '+short_title(item.get('title'),title)+'｜'+(due_label(item,due,clock) if due else '日期待確認')
+                line='• '+(not due and item.get('label') or short_title(item.get('title'),title))+'｜'+(due_label(item,due,clock)+('・已過期' if item.get('human_state')=='overdue' else '') if due else '沒寫期限')
                 lines+=[line] if width(line)<=PHONE_LINE else line.split('｜',1)[:1]+['  '+line.split('｜')[-1]]
                 if focus.place_text(item):lines.append('  📍 '+focus.place_text(item))
                 source=raw.get(item['key'],{})

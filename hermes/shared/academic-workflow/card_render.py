@@ -59,21 +59,25 @@ def _item_text(item):
 def build_card_text(spec):
     """The same card as phone text, 12/25: a bold name, then when, then where, and a blank line between items.
 
-    The first item directly follows the title so that the notification preview already shows it."""
-    head = [_bold(str(spec.get('title') or '今日學業'))]
-    if spec.get('lead'):
-        head.append(str(spec['lead']))
+    The first item stays near the top so that the notification preview already shows it. "接下來" with nothing
+    above it says nothing, so it is left out (12/25 the owner: "沒有必要")."""
+    title = str(spec.get('title', '今日學業') or '')
+    head = ([_bold(title)] if title else []) + ([str(spec['lead'])] if spec.get('lead') else [])
+    sections = [sec for sec in spec.get('sections') or [] if sec.get('items')]
+    plain = bool(sections) and sections[0].get('kind') == 'upcoming' and not sections[0].get('icon')
     blocks = []
-    for sec in spec.get('sections') or []:
+    for sec in sections:
         icon = str(sec.get('icon') or SECTION_ICON.get(sec.get('kind'), '📅'))
-        for n, item in enumerate(sec.get('items') or []):
-            blocks.append(([icon + ' ' + str(sec.get('label') or '')] if n == 0 else []) + _item_text(item))
-    if blocks:
+        for n, item in enumerate(sec['items']):
+            blocks.append(([icon + ' ' + str(sec.get('label') or '')] if n == 0 and not (plain and sec is sections[0]) else []) + _item_text(item))
+    if blocks and title and not plain:
         blocks[0] = head + blocks[0]
+    elif blocks:
+        blocks.insert(0, head)
     else:
         blocks = [head + ([str(spec['empty_text'])] if spec.get('empty_text') else [])]
     tail = [str(n) for n in (spec.get('notes') or []) + [spec.get('footer_hint')] if n]
-    return '\n\n'.join('\n'.join(block) for block in blocks + ([tail] if tail else []))
+    return '\n\n'.join('\n'.join(block) for block in blocks + [tail] if block)
 
 
 def _badge_style(kind):

@@ -7,7 +7,7 @@ import os
 import sys
 from workflow import AcademicWorkflow,iso,digest
 from native import NativeTasks,Model,commander_scope
-from operations import collect_sources,import_school,import_mail,interpret_pending,verify_with,export_agenda
+from operations import collect_sources,import_school,import_mail,interpret_pending,rate_undated,verify_with,export_agenda
 
 
 def preparing(config):
@@ -91,6 +91,7 @@ def tick(config,workflow,*,collect=False):
             indexed={'state':'error','error':type(exc).__name__}
         model=Model(config);native=NativeTasks(config)
         interpreted=interpret_pending(workflow,model)
+        rated=rate_undated(workflow,model)
         # Automatic study materials are optional; when off, no cards are opened or verified.
         if preparing(config):
             recovered=workflow.recover_workers(native)
@@ -99,7 +100,7 @@ def tick(config,workflow,*,collect=False):
         else:recovered=reconciled=dispatched=[]
         from publisher import timetable
         export=export_agenda(workflow,native=native,preparation=preparing(config),slots=timetable(config))
-        result=dict(state='ok',at=iso(),sis_keepalive=sis_state,attachment_index=indexed,interpretation=interpreted,recovery=recovered,reconciled=reconciled,dispatched=dispatched,agenda_path=str(export))
+        result=dict(state='ok',at=iso(),sis_keepalive=sis_state,attachment_index=indexed,interpretation=interpreted,rating=rated,recovery=recovered,reconciled=reconciled,dispatched=dispatched,agenda_path=str(export))
         # Publishing is enabled only after installation and isolated contract verification.
         if config.get('delivery_enabled'):
             from publisher import prepare_digest,prepare_evening,prepare_health,TelegramTransport
@@ -313,7 +314,7 @@ def main():
     elif args.action=='import-school':import_school(workflow,json.loads(Path(args.file).read_text(encoding='utf-8-sig')));result={'ok':True}
     elif args.action=='import-mail':import_mail(workflow,json.loads(Path(args.file).read_text(encoding='utf-8-sig')));result={'ok':True}
     elif args.action=='collect':collect_sources(workflow,config);result={'sources':workflow.sources()}
-    elif args.action=='interpret':result=interpret_pending(workflow,Model(config))
+    elif args.action=='interpret':model=Model(config);result=dict(interpret_pending(workflow,model),rating=rate_undated(workflow,model))
     elif args.action=='dispatch':result=workflow.dispatch(NativeTasks(config),limit=config.get('max_active_preparations',2))
     elif args.action=='reconcile':result=workflow.reconcile(NativeTasks(config),verify_with(Model(config)))
     elif args.action=='export':result={'path':str(export_agenda(workflow,native=NativeTasks(config)))}

@@ -8,7 +8,7 @@ import json
 import unittest
 
 import brief,buttons,evening,focus,publisher
-from operations import import_school,interpret_pending
+from operations import import_school,interpret_pending,rate_undated
 from publisher import prepare_digest,prepare_evening,prepare_health,scheduler_outcome
 from test_workflow import Transport,fixture_root
 from workflow import AcademicWorkflow
@@ -246,19 +246,19 @@ class EveningTests(Case):
         state,text=self.night(T('27','21:00'))
         self.assertEqual(state,'prepared')
         self.assertEqual(text,'**🌙 明天 12/28（一）**\n1 場考試、1 堂課未確認、1 項截止\n📝 考試\n**固態物理｜期末考**\n09:10・待核對\n📍 ES805\n\n'
-            '🏫 上課\n**13:40–15:30｜體育**\n考試週，有沒有課未確認\n📍 平常 PE014 籃球場\n\n📌 明天截止\n**作業系統｜作業6**\n24:00 截止\n\n＊待核對：日期讀自公告，請看原文')
+            '🏫 上課\n**13:40–15:30｜體育**\n考試週，有沒有課未確認\n📍 平常 PE014 籃球場\n\n📌 明天截止\n**作業系統｜作業6**\n24:00 截止')
         self.assertEqual(self.night(T('27','21:05'))[1],'')
         self.assertEqual(self.digest(T('27','21:10'))[1].texts,[]) # already told
 
-    def test_conflicting_dates_are_explained_and_not_called_unchecked(self):
+    def test_only_conflicting_dates_get_a_closing_note(self):
         clock=focus.local(T('27','21:00'));base=dict(course='資料庫',kind='homework',due_at=T('28','23:59'))
         def notes(*rows):
             plan=dict(day=focus.local(T('28','09:00')).date(),exams=[],classes=[],due=list(rows),off='',calendar_error='')
             return evening.card(plan,clock,lambda x:publisher._card_due_parts(x,clock),brief.short_course)['notes']
         conflict=dict(base,title='專題',confidence='needs_check',deadline_conflicts=[T('28','23:59'),T('30','23:59')]);unchecked=dict(base,title='心得',confidence='needs_check')
         self.assertEqual(notes(conflict),['⚠️ 日期矛盾：請核對原公告'])
-        self.assertEqual(notes(unchecked),['＊待核對：日期讀自公告，請看原文'])
-        self.assertEqual(notes(conflict,unchecked),['⚠️ 日期矛盾：請核對原公告','＊待核對：日期讀自公告，請看原文'])
+        self.assertEqual(notes(unchecked),[]) # 待核對 is already on the item
+        self.assertEqual(notes(conflict,unchecked),['⚠️ 日期矛盾：請核對原公告'])
         self.assertEqual(notes(dict(base,title='作業',confidence='verified')),[])
 
     def test_holiday_is_said_and_an_empty_day_is_silent(self):
@@ -492,6 +492,172 @@ class TickTests(Case):
             with self.assertRaises(KeyError):academic.tick(dict(self.config,delivery_enabled=True),self.w)
         self.assertEqual(order[-3:],['digest','health','publish'])
         self.assertEqual(self.w.get_meta('last_tick')['evening'],{'state':'failed','error':'KeyError'})
+
+
+class Rater:
+    """Stands in for the model: answers by title, optionally differently the second time."""
+    def __init__(self,answers,second=None):self.answers=answers;self.second=second or {};self.calls=[]
+    def json(self,prompt,data):
+        self.calls.append(data);table={**self.answers,**(self.second if len(self.calls)%2==0 else {})};items=[]
+        for x in data['items']:
+            importance,quote,label=table[x['title']]
+            items.append(dict(key=x['key'],importance=importance,last_day_quote=quote,label=label,reason='理由'))
+        return dict(items=items)
+
+
+class UndatedTests(Case):
+    """12/25 the owner on "9 項沒日期": "到底是什麼", "他能判斷哪些是重要的嗎"."""
+    def brief(self,now):return brief.build(self.config,self.w,now=now)
+
+    def test_names_what_matters_counts_the_rest_and_drops_what_is_over(self):
+        self.homework('h1','作業6',T('30','23:59'))
+        self.post('a1','課堂公告','桌球',action='補量基本動作',text='今日量基本動作，沒量的人之後要補繳。',published='2026-10-05T11:00:00+08:00')
+        self.post('a2','分組時段調查','班級活動',action='填分組時段調查',text='請大家填時段',published=T('24','13:00'))
+        self.post('a3','校園健走報名','桌球',action='報名校園健走',text='舉辦日期：115年12月16日(星期三) 17:00',published='2026-11-03T15:00:00+08:00')
+        self.post('a4','志工招募','桌球',action='報名志工',text='歡迎參加',published=T('20','09:00'))
+        model=Rater({'課堂公告':('must','今日','補量基本動作'),'分組時段調查':('should','','填分組時段調查'),'校園健走報名':('optional','舉辦日期：115年12月16日','報名校園健走'),'志工招募':('optional','','報名志工')})
+        self.assertEqual(rate_undated(self.w,model,now=T('25','08:00')),{'rated':4,'over':1})
+        out=self.brief(T('25','09:00'))
+        self.assertEqual(out['text'],'14 天內 1 項，有興趣再看 1 項\n\n**作業系統｜作業6**\n12/30（三）・還有 5 天\n\n📝 沒寫期限\n**桌球｜補量基本動作**\n重要\n\n**班級活動｜填分組時段調查**')
+        self.assertEqual([x['title'] for x in out['optional']],['報名志工'])
+        self.homework('h2','作業9','2027-01-20T23:59:00+08:00');first=self.brief(T('25','09:00'))['text'].split('\n')[0]
+        self.assertEqual(first,'14 天內 1 項，較晚 1 項、有興趣再看 1 項');self.assertLessEqual(brief.width(first),brief.PHONE_LINE)
+        self.homework('h3','作業5',T('24','23:59')) # with something overdue the line is longer: break it where it reads well
+        late=self.brief(T('25','09:00'))['text'].split('\n');self.assertEqual(late[:3],['14 天內 1 項、過期 1 項','較晚 1 項、有興趣再看 1 項',''])
+        self.assertEqual(late[3:5],['⛔ 已過期・還沒完成','**作業系統｜作業5**'])
+        none=self.brief('2027-01-01T09:00:00+08:00')['text'].split('\n')
+        for line in late[:2]+none[:2]:self.assertLessEqual(brief.width(line),brief.PHONE_LINE,line)
+        self.assertEqual(out['treated_as_over'],[dict(course='桌球',title='報名校園健走',why='2026-12-16 就結束了')])
+        phone=self.digest(T('25','09:00'))[1];self.assertIn('另有 3 項，',phone.texts[0]) # the finished run no longer counts
+        overview=(self.w.root/'exports/學業總覽.md').read_text(encoding='utf-8')
+        self.assertIn('校園健走報名：待確認；機器人判斷已經過了：2026-12-16 就結束了',overview)
+
+    def test_unrated_or_failed_leaves_everything_listed(self):
+        self.post('a1','時段調查','導師時間',action='填表單',published=T('24','13:55'))
+        class Down:
+            count=0
+            def json(self,*a):self.count+=1;raise RuntimeError('unavailable')
+        down=Down()
+        self.assertEqual(rate_undated(self.w,down,now=T('25','08:00'))['error_type'],'RuntimeError')
+        self.assertEqual(rate_undated(self.w,down,now=T('25','08:05'))['state'],'waiting_retry');self.assertEqual(down.count,1)
+        self.assertIn('📝 沒寫期限\n**導師時間｜時段調查**',self.brief(T('25','09:00'))['text'])
+        self.assertEqual(rate_undated(self.w,Rater({'時段調查':('should','','填時段調查')}),now=T('25','08:16'))['rated'],1)
+        self.assertIsNone(self.w.get_meta('rating_retry'))
+
+    def test_this_friday_is_not_over_on_thursday(self):
+        # Replay of 10/29: asked directly, the model said the purchase was closed one day early.
+        self.post('a1','團購須知','海洋文化與現代社會',action='買圖冊',text='想買圖冊的人，本週五前找小老師登記。',published='2026-10-29T01:00:00+08:00')
+        model=Rater({'團購須知':('optional','本週五','買圖冊')})
+        for day,over in (('29',False),('30',False),('31',True)):
+            rate_undated(self.w,model,now='2026-10-'+day+'T12:00:00+08:00')
+            self.assertEqual(bool(self.w.agenda(now='2026-10-'+day+'T12:00:00+08:00')[0].get('moot')),over,day)
+        self.assertEqual(len(model.calls),3) # nothing to ask on the 30th; on the 31st two separate answers
+
+    def test_nothing_is_hidden_on_a_single_answer_an_invented_quote_or_a_make_up(self):
+        def listed(title,text,answer,second=None):
+            self.setUp();self.post('a1',title,'體育',action='參加',text=text,published='2026-11-03T15:00:00+08:00')
+            rate_undated(self.w,Rater({title:answer},second and {title:second}),now=T('25','08:00'))
+            return '沒寫期限' in self.brief(T('25','09:00'))['text']
+        date='活動日期：12/16(三)'
+        self.assertFalse(listed('路跑',date,('should','12/16(三)','路跑')))
+        self.assertTrue(listed('路跑',date,('should','12/16(三)','路跑'),('should','','路跑')))
+        self.assertFalse(listed('路跑','12/2 09:10 出發',('should','12/2 09:10 出發','路跑'))) # not 12/20
+        self.assertTrue(listed('路跑','上週二發過單子',('should','上週二','路跑')))
+        self.assertTrue(listed('路跑','歡迎參加',('should','12/16(三)','路跑')))
+        self.assertTrue(listed('路跑',date+'，沒跑的人要補測',('must','12/16(三)','路跑')))
+        self.assertTrue(listed('路跑','12/16(四)',('should','12/16(四)','路跑'))) # that day is a Wednesday: do not guess
+
+    def test_last_day_may_come_from_the_sibling_notice(self):
+        self.post('a1','趣味賽報名連結','桌球',action='報名趣味賽',text='1.個人 2.團體',published='2026-11-09T12:00:00+08:00')
+        self.post('a2','全系趣味賽規程公告','桌球',action='',actionable=False,text='報名至115年11月13日（週五）17時為止',published='2026-10-30T19:00:00+08:00')
+        self.post('a3','12/14上課公告','桌球',action='',actionable=False,text='今天換一間教室',published=T('14','12:00'))
+        model=Rater({'趣味賽報名連結':('optional','115年11月13日','報名趣味賽')})
+        self.assertEqual(rate_undated(self.w,model,now=T('25','08:00'))['over'],1)
+        self.assertEqual([x['title'] for x in model.calls[0]['items'][0]['related']],['全系趣味賽規程公告'])
+
+    def test_last_day_may_be_the_deadline_of_a_sibling_without_a_posting_day(self):
+        self.post('a1','趣味賽報名連結','桌球',action='報名趣味賽',text='1.個人 2.團體',published='2026-11-09T12:00:00+08:00')
+        self.homework('h1','趣味賽心得','2026-12-05T23:59:00+08:00','桌球')
+        model=Rater({'趣味賽報名連結':('optional','2026/12/05','報名趣味賽')})
+        self.assertEqual(rate_undated(self.w,model,now=T('05','08:00'))['over'],0)
+        self.assertEqual((model.calls[0]['items'][0]['related'][0]['date'],model.calls[0]['items'][0]['related'][0]['written_on']),('2026/12/05',None))
+        self.assertEqual(rate_undated(self.w,model,now=T('06','08:00'))['over'],1)
+
+    def test_the_model_sees_short_numbers_and_may_join_two_sentences(self):
+        # Replay 12/25: two sign-ups with near-identical keys got each other's answer, and a joined quote was "not found".
+        text='報名日期：(一)桌球即日起至115年11月11日16時截止。(二)跳繩至115年11月13日16時截止。'
+        self.post('9001:1358656','趣味賽報名連結','桌球',action='報名趣味賽',text=text,published='2026-11-03T15:00:00+08:00')
+        self.post('9001:1361845','校園健走報名','桌球',action='報名校園健走',text='活動日期：115年12月16日',published='2026-11-03T15:00:00+08:00')
+        model=Rater({'趣味賽報名連結':('optional','桌球即日起至115年11月11日16時截止。跳繩至115年11月13日16時截止。','報名趣味賽'),'校園健走報名':('optional','115年12月16日。115年12月30日','報名校園健走')})
+        self.assertEqual(rate_undated(self.w,model,now=T('25','08:00')),{'rated':2,'over':1}) # 12/30 stands nowhere: no evidence
+        self.assertEqual(sorted(x['key'] for x in model.calls[0]['items']),['1','2'])
+        self.assertEqual([x['why'] for x in self.brief(T('25','09:00'))['treated_as_over']],['2026-11-13 就結束了'])
+
+    def test_a_notice_in_english_keeps_its_rating(self):
+        self.post('a1','Report outline','寫作',action='交大綱',text='Every student must hand in an outline. It counts towards the final grade.',published=T('20','09:00'))
+        rate_undated(self.w,Rater({'Report outline':('must','','繳交期末報告架構')}),now=T('25','08:00'))
+        self.assertIn('**寫作｜繳交期末報告架構**\n重要',self.brief(T('25','09:00'))['text'])
+
+    def test_midterm_seating_ends_when_the_final_is_announced(self):
+        self.post('a1','期中考座位表公告',action='確認自己的期中考教室及座位',text='請確認座位',published='2026-10-31T11:00:00+08:00')
+        model=Rater({'期中考座位表公告':('must','','確認期中考座位')})
+        rate_undated(self.w,model,now='2026-11-01T08:00:00+08:00');self.assertIn('**固態物理｜確認期中考座位**\n重要',self.brief('2026-11-01T09:00:00+08:00')['text'])
+        self.post('a2','期末考 時間及試場教室',due=T('28','09:10'),quote='12/28 09:10',text='12/28 09:10',published='2026-12-13T18:00:00+08:00')
+        self.assertEqual(rate_undated(self.w,model,now=T('25','08:00')),{'rated':1,'over':1});self.assertEqual(len(model.calls),1)
+        self.assertNotIn('沒寫期限',self.brief(T('25','09:00'))['text'])
+        self.post('a3','期中考補考說明',action='需要的人參加期中考補考',text='時間另行公告',published='2026-11-10T09:00:00+08:00')
+        rate_undated(self.w,Rater({'期中考補考說明':('must','','參加期中考補考')}),now=T('25','08:30'));self.assertIn('參加期中考補考',self.brief(T('25','09:00'))['text'])
+
+    def test_mail_copy_does_not_bring_it_back_and_new_text_is_rated_again(self):
+        self.post('a1','路跑報名','體育',action='報名',text='活動日期：12/16(三)',published='2026-12-03T15:00:00+08:00')
+        self.post('m1','[公告]【體育】路跑報名','',kind='email',action='報名',text='體育 發布了公告 路跑報名 活動日期：12/16(三)',published='2026-12-03T15:01:00+08:00')
+        model=Rater({'路跑報名':('should','12/16(三)','報名路跑')})
+        self.assertEqual(rate_undated(self.w,model,now=T('25','08:00')),{'rated':1,'over':1})
+        self.assertEqual(rate_undated(self.w,model,now=T('25','12:00')),{'rated':0,'over':0});self.assertNotIn('沒寫期限',self.brief(T('25','12:00'))['text'])
+        self.posts['announcement'][0]['description']='活動改期，日期另行公告';self.w.ingest('tronclass','announcement',self.posts['announcement'],complete=True)
+        item=next(x for x in self.w.inbox_items() if x['key']=='tronclass|a1');self.w.annotate(item['key'],item['source_revision'],dict(actionable=True,action='報名',confidence='verified'))
+        self.assertIn('路跑報名',self.brief(T('25','12:05'))['text'])
+
+    def test_an_answer_about_another_notice_is_dropped(self):
+        # First live run, 12/25: an optional purchase was listed as an important report, read from a sibling notice.
+        course='海洋文化與現代社會'
+        self.post('a1','10/30 海文課 上課 須知',course,action='想買圖冊就在本週五前登記',text='想買圖冊的人，本週五前找小老師登記。',published='2026-10-29T01:00:00+08:00')
+        self.post('a2','10/2日 海文課 上課須知',course,action='',actionable=False,text='期中報告和期末筆試的規定',published='2026-10-01T17:00:00+08:00')
+        for one,other in (('10/30 海文課 上課 須知','10/2日 海文課 上課須知'),('【海文課】上課須知','10/2日海文課上課須知'),('10/30-海文課公告','關於海文課公告')):self.assertFalse(focus.same_topic(one,other,course),one)
+        wrong=Rater({'10/30 海文課 上課 須知':('must','','準備海文課期中報告與期末筆試')});now='2026-10-29T12:00:00+08:00'
+        rate_undated(self.w,wrong,now=now);self.assertEqual(wrong.calls[0]['items'][0]['related'],[])
+        self.assertEqual(wrong.calls[0]['items'][0]['task'],'想買圖冊就在本週五前登記')
+        text=self.brief(now)['text'];self.assertNotIn('期末筆試',text);self.assertNotIn('重要',text);self.assertIn('沒寫期限',text) # still listed, by its own title
+
+    def test_one_odd_answer_neither_sticks_nor_flickers(self):
+        self.post('a1','志工招募','體育',action='報名當志工',text='歡迎參加',published=T('20','09:00'))
+        seen=[]
+        for day,importance in (('21','must'),('22','optional'),('23','optional'),('24','must'),('25','optional')):
+            rate_undated(self.w,Rater({'志工招募':(importance,'','報名當志工')}),now=T(day,'08:00'));seen.append(self.w.agenda(now=T(day,'09:00'))[0]['importance'])
+        self.assertEqual(seen,['must','must','optional','optional','optional'])
+        with patch('operations.RATING','別的寫法'):
+            model=Rater({'志工招募':('should','','報名當志工')});rate_undated(self.w,model,now=T('25','10:00'));self.assertEqual(len(model.calls),1) # new wording: asked again the same day
+
+    def test_late_homework_is_listed_like_in_the_daily_digest(self):
+        self.homework('h1','作業5',T('24','23:59'));self.homework('h2','作業4',T('10','23:59'))
+        self.post('a1','繳交紙本報告','作業系統',due=T('23','10:00'),quote='12/23',text='12/23 交')
+        for text in (self.brief(T('25','09:00'))['text'],self.digest(T('25','09:00'))[1].texts[0],brief.course(self.w,'作業系統',now=T('25','09:00'))['text'].split('📝 待辦')[1]):
+            self.assertIn('作業5',text);self.assertIn('已過期',text);self.assertNotIn('作業4',text);self.assertNotIn('紙本報告',text) # over a week ago; a guessed date
+
+    def test_dated_items_and_homework_never_reach_the_model(self):
+        self.homework('h1','作業7',None);self.homework('h2','作業8',T('30','23:59'))
+        self.post('a1','期末考',due=T('28','09:10'),quote='12/28 09:10',text='12/28 09:10')
+        model=Rater({});self.assertEqual(rate_undated(self.w,model,now=T('25','08:00')),{'rated':0,'over':0});self.assertEqual(model.calls,[])
+        self.assertIn('📝 沒寫期限\n**作業系統｜作業7**\n重要',self.brief(T('25','09:00'))['text'])
+
+    def test_the_code_works_out_quoted_days(self):
+        thursday=datetime(2026,10,29).date();monday=datetime(2026,11,16).date()
+        for quote,day,expected in (('本週五',thursday,'2026-10-30'),('下禮拜',monday,'2026-11-29'),('下禮拜一',monday,'2026-11-23'),('明天',thursday,'2026-10-30'),('週二',thursday,'2026-11-03'),('上週二',thursday,'2026-10-20'),('原則上週五前交',thursday,'2026-10-30'),('晚上星期五截止',thursday,'2026-10-30'),('線上週五說明會',thursday,'2026-10-30'),('線上週會',thursday,None),('以上週期',thursday,None),('上週二發的，本週五前交',thursday,'2026-10-30'),('12/1 5:00',thursday,'2026-12-01'),('12/2 09:10',thursday,'2026-12-02'),
+                ('活動日期：115年12月16日(星期三)',thursday,'2026-12-16'),('１１／１１～１１／１３',thursday,'2026-11-13'),('1/5',datetime(2026,12,20).date(),'2027-01-05'),
+                ('12/16（四）',thursday,None),('學期末前',thursday,None),('一週內',thursday,None),('每週五',thursday,None),('每個禮拜五',thursday,None)):
+            found=focus.day_in(quote,day);self.assertEqual(found and found.isoformat(),expected,quote)
+        self.assertTrue(focus.same_topic('趣味賽報名連結','115學年度全系趣味賽規程公告!!!','桌球'))
+        for one,other in (('9/1上課公告','12/14上課地點公告'),('作業3','作業6')):self.assertFalse(focus.same_topic(one,other,'桌球'),one)
 
 
 class LateNightTests(Case):
