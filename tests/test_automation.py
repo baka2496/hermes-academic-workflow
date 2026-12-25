@@ -116,7 +116,7 @@ class DigestContentTests(unittest.TestCase):
         workflow.publish(transport,now='2026-11-09T08:00:00+08:00',kinds={'digest'})
         text=transport.texts[0]
         self.assertEqual(text.count('習題'),5)
-        self.assertIn('＋另有 2 項',text)
+        self.assertTrue(text.endswith('\n\n另有 2 項，傳「最近有什麼事」看全部'),text)
         self.assertLessEqual(len([x for x in text.splitlines() if x]),15) # blank lines only separate the items
         self.assertIn('還有 2 天',text)
 
@@ -234,7 +234,7 @@ class PhoneDisplayTests(unittest.TestCase):
         prepare_digest(workflow,{'daily_hour':8},now='2026-11-09T08:00:00+08:00')
         transport=sent_ok();workflow.publish(transport,now='2026-11-09T08:00:00+08:00',kinds={'digest'})
         self.assertEqual(transport.files,[]);self.assertEqual(len(transport.texts),1)
-        self.assertNotIn('附件',transport.texts[0]);self.assertIn('最近有什麼事',transport.texts[0])
+        self.assertNotIn('附件',transport.texts[0]);self.assertNotIn('看全部',transport.texts[0]) # everything is already listed
         # The file is still written on the computer for the other bots that read it.
         self.assertTrue((workflow.root/'exports/學業總覽.md').exists())
 
@@ -439,7 +439,9 @@ class BriefTests(unittest.TestCase):
                 dict(course='量子',title='讀長文',human_state='open'),
                 dict(course='服飾',title='第五次考試',due_at='2026-11-09T15:40:00+08:00',human_state='past_exam')]
         text=self.build(agenda,[])['text']
-        for expected in ('今天16:40・待核對','＊待核對：日期讀自公告','11/17（二）・還有 3 天','11/17（二）24:00','另有 1 項較晚、1 項日期待確認'):self.assertIn(expected,text)
+        for expected in ('今天16:40・待核對','11/17（二）・還有 3 天','11/17（二）24:00'):self.assertIn(expected,text)
+        self.assertTrue(text.startswith('14 天內 3 項，另有 1 項較晚、1 項沒日期\n\n⏰ 今天、明天\n**相對論｜請假和補考**\n'),text)
+        for extra in ('學業待辦（','＊待核對','＋另有'):self.assertNotIn(extra,text) # 12/25 the owner: the first line already says it
         self.assertNotIn('11/18',text) # same 24:00 wording as the daily digest
         self.assertNotIn('第五次考試',text)
         self.assertNotIn('|',text)  # phone format: no table
@@ -461,10 +463,10 @@ class BriefTests(unittest.TestCase):
 
     def test_nothing_due_and_no_trips_are_said_not_left_blank(self):
         trip=dict(id='a',title='阿里山看日出',status='已選定',outbound_date='2026-12-19',return_date='2026-12-20')
-        self.assertTrue(self.build([],[trip])['text'].startswith('**📚 學業待辦（14 天內）**\n目前 14 天內沒有截止項目\n🧳 旅遊\n'))
-        self.assertEqual(self.build([],[])['text'],'**📚 學業待辦（14 天內）**\n14 天內沒有有日期的待辦\n\n🧳 沒有進行中的旅遊')
+        self.assertTrue(self.build([],[trip])['text'].startswith('14 天內沒有截止項目\n\n🧳 旅遊\n'))
+        self.assertEqual(self.build([],[])['text'],'14 天內沒有截止項目\n\n🧳 沒有進行中的旅遊')
         due=dict(course='作業系統',title='作業3',due_at='2026-11-18T00:00:00+08:00',human_state='open')
-        self.assertNotIn('沒有截止',self.build([due],[trip])['text'])
+        self.assertTrue(self.build([due],[])['text'].startswith('14 天內 1 項\n\n**作業系統｜作業3**\n')) # one list needs no heading
 
     def test_trips_waiting_for_a_decision_are_never_dropped(self):
         trips=[dict(id='a',title='阿里山兩天一夜看日出（雙人）',status='不符合',user_decision={'status':'pending'},outbound_date='2026-12-19',return_date='2026-12-20'),
@@ -591,7 +593,7 @@ class StatusQuestionTests(unittest.TestCase):
         tool=tools['academic_workflow']
         self.assertIn('brief',tool['schema']['parameters']['properties']['action']['enum'])
         text=json.loads(tool['handler']({'action':'brief'}))['text']
-        self.assertIn('📚 學業',text);self.assertNotIn('🧳 旅遊',text);self.assertIn('1 項較晚',text)
+        self.assertIn('14 天內',text);self.assertNotIn('🧳 旅遊',text);self.assertIn('1 項較晚',text)
         hook=ctx.hooks['pre_tool_call']
         self.assertEqual(hook(tool_name='read_file',args={'path':'C:/Users/x/hermes/shared/travel-workflow/opportunities.json'})['action'],'block')
         self.assertEqual(hook(tool_name='read_file',args={'path':'C:/Users/x/hermes/profiles/trip/SOUL.md'})['action'],'block')

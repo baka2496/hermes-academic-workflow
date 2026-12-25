@@ -178,8 +178,6 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
     if extra:notes.append('＋另有 '+'、'.join(extra))
     if any(x.get('conflict') for x in items) or (trips_enabled and trips_list and any(t.get('problems') for t in trips_list)):
         notes.append('⚠️ 日期或紀錄矛盾：請核對原始資料')
-    if any(x.get('tentative') and not x.get('conflict') for x in items):
-        notes.append('＊待核對：日期讀自公告，請看原文')
     if trips_enabled and trips_list==[]:notes.append('🧳 沒有進行中的旅遊')
     subtitle='共 '+str(len(items))+' 項待辦' if items else '目前 '+str(days)+' 天內沒有截止項目'
     return dict(
@@ -217,9 +215,12 @@ def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
                 reply='回覆時先用一句簡短結論點出最近待辦，再單獨一行寫 MEDIA:檔案路徑 傳送深色待辦卡片；若沒有圖片再照貼 text 全文。'
         except Exception as exc:
             import logging;logging.getLogger(__name__).warning('brief card render failed: %s',exc)
-    # The question was just asked, so the text leaves out the card's closing hint. With only trips listed it
-    # still says that no schoolwork is due.
-    out=dict(text=card_render.build_card_text(dict(spec,footer_hint='',lead='' if items or not spec['sections'] else spec['subtitle'])),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
+    # The answer is one line with the counts, then the list. 12/25 the owner on a title and closing notes that
+    # repeated that line: "這個好像沒有必要".
+    late=sum(1 for x in items if x['overdue'])
+    more='、'.join(([str(later)+' 項較晚'] if later else [])+([str(undated)+' 項沒日期'] if undated else []))
+    lead=(str(days)+' 天內 '+str(len(items)-late)+' 項'+('、過期 '+str(late)+' 項' if late else '') if items else str(days)+' 天內沒有截止項目')+('，另有 '+more if more else '')
+    out=dict(text=card_render.build_card_text(dict(spec,title='',lead=lead,empty_text='',footer_hint='',notes=[n for n in spec['notes'] if not n.startswith('＋另有')])),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
         academic_later=later,academic_undated=undated,trips=found,trips_enabled=include_trips,generated_at=clock.isoformat(timespec='minutes'))
     if files:
         out['files']=files

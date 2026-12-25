@@ -94,7 +94,6 @@ def card(p,clock,due_parts,short_course):
     notes=[]
     if p['off']:notes.append('🎉 '+p['off']+'，不用上課')
     if any(x.get('deadline_conflicts') for x in p['exams']+p['due']):notes.append('⚠️ 日期矛盾：請核對原公告')
-    if any(x.get('confidence')=='needs_check' and not x.get('deadline_conflicts') for x in p['exams']+p['due']):notes.append('＊待核對：日期讀自公告，請看原文')
     if p['calendar_error']:notes.append('ℹ️ 課表讀不到，有沒有課未確認')
     bits=[(len(p['exams']),'場考試'),(len([c for c in p['classes'] if not c['note']]),'堂課'),(len([c for c in p['classes'] if c['note'] and not c['cancelled']]),'堂課未確認'),(len(p['due']),'項截止')]
     return dict(title=header(p),subtitle='、'.join(str(n)+' '+t for n,t in bits if n),date_label=clock.strftime('%m/%d %H:%M'),
