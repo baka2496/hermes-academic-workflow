@@ -167,5 +167,86 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             asyncio.run(collect_tronclass.unpaged(MissingIdHttp(),'/api/courses/c1/exams','exams'))
 
+# A stand-in for the local Gmail connector: same functions, same row shape, invented mail.
+CONNECTOR='''
+import email,email.policy
+from contextlib import contextmanager
+MAILS=[];CALLS=[];FAIL=set()
+class Client:
+    def select(self,name,readonly=False):return 'OK',[b'1']
+@contextmanager
+def gmail():yield Client(),'student@gmail.com'
+def folder(client,role):return role
+def imap_result(response):return response[1]
+def search(client,*query):return [str(i).encode() for i in range(len(MAILS))]
+def gmail_fetch(client,uids,part):
+    CALLS.append((part,len(uids)))
+    whole='HEADER' not in part
+    if whole and 'batch' in FAIL:raise OSError('closed')
+    rows=[]
+    for uid in uids:
+        mail=MAILS[int(uid)]
+        wanted=part.split('(')[1].split(')')[0].split() if not whole else None
+        text=''.join(k+': '+v+'\\r\\n' for k,v in mail['headers'] if whole or k.upper() in wanted)+'\\r\\n'+(mail['body'] if whole else '')
+        msg=email.message_from_bytes(text.encode('utf-8'),policy=email.policy.default)
+        rows.append({'id':mail['id'],'conversation':mail['id'],'subject':str(msg.get('Subject','')),'from':str(msg.get('From','')),'date':'2026-12-26T01:00:00+00:00','unread':True,'message':msg})
+    return rows[::-1] if 'order' in FAIL else rows
+def describe_gmail(row,length):
+    return dict({k:v for k,v in row.items() if k!='message'},body=row['message'].get_content().strip()[:length])
+def gmail_message(client,message_id):
+    CALLS.append(('one',1))
+    if 'one' in FAIL:raise OSError('closed')
+    return whole(message_id)
+def whole(message_id):
+    uid=next(i for i,m in enumerate(MAILS) if m['id']==message_id);keep=set(FAIL);FAIL.clear()
+    try:return gmail_fetch(None,[str(uid).encode()],'BODY.PEEK[]')[0]
+    finally:FAIL.update(keep)
+'''
+
+
+class SchoolBoxTests(unittest.TestCase):
+    """12/25: 「要讓校外寄件人寄到學校信箱的信也一定會讀嗎？」「要，補上」"""
+    def scan(self,mails,fail=(),**budget):
+        import collect_mail
+        code=CONNECTOR.replace('MAILS=[]','MAILS='+repr(mails),1).replace('FAIL=set()','FAIL=set('+repr(list(fail))+')',1)
+        path=fixture_root()/'connector.py';path.write_text(code,encoding='utf-8')
+        return collect_mail.collect(str(path),**budget)
+
+    def mail(self,number,sender,subject,body,school=True,resent=True):
+        headers=[('Delivered-To','student+school@gmail.com' if school else 'student@gmail.com')]
+        if school and resent:headers.append(('Resent-From','<400000000@cloud.fju.edu.tw>'))
+        return dict(id=str(1000+number),headers=headers+[('From',sender),('To','someone@example.com'),('Subject',subject)],body=body)
+
+    def test_outside_sender_to_the_school_address_is_read_and_stored(self):
+        mails=[self.mail(1,'Lin <hr@company.example>','Interview slots','Please reply by 1/5.'),
+               self.mail(2,'Lin <hr@company.example>','Interview slots again','Sent to Gmail itself.',school=False),
+               self.mail(3,'Lin <hr@company.example>','Forward without the resent header','Room 3.',resent=False)]
+        bundle=self.scan(mails)
+        self.assertEqual({m['id'] for m in bundle['gmail']['messages']},{'1001','1003'})
+        self.assertEqual(bundle['gmail']['coverage']['school_box'],2)
+        workflow=AcademicWorkflow(fixture_root());import_mail(workflow,bundle)
+        self.assertEqual({(i['title'],i['description']) for i in workflow.inbox_items()},
+            {('Interview slots','Please reply by 1/5.'),('Forward without the resent header','Room 3.')})
+
+    def test_a_month_of_school_mail_is_read_whole(self):
+        # Forwarding brings about four mails a day: with 40 bodies the scan was "incomplete" after ten days.
+        import json
+        mails=[self.mail(n,'elearn@mail.fju.edu.tw','Notice '+str(n),'Body of '+str(n)) for n in range(130)]
+        for fail in ((),('order',),('batch',)):
+            with self.subTest(fail=fail):
+                bundle=self.scan(mails,fail);gmail=bundle['gmail']
+                self.assertEqual(gmail['errors'],[]);self.assertFalse(gmail['truncated'])
+                self.assertEqual({m['id']:m['body'] for m in gmail['messages']},{str(1000+n):'Body of '+str(n) for n in range(130)})
+                json.dumps(bundle)
+
+    def test_a_body_not_reached_this_time_does_not_wipe_the_one_read_before(self):
+        mails=[self.mail(n,'elearn@mail.fju.edu.tw','Notice '+str(n),'Due 1/'+str(n+1)) for n in range(4)]
+        workflow=AcademicWorkflow(fixture_root());import_mail(workflow,self.scan(mails))
+        before={i['key']:(i['source_revision'],i['description']) for i in workflow.inbox_items()}
+        import_mail(workflow,self.scan(mails,body_budget=1))
+        import_mail(workflow,self.scan(mails,fail=('batch','one')))
+        self.assertEqual({i['key']:(i['source_revision'],i['description']) for i in workflow.inbox_items()},before)
+        self.assertEqual(len(before),4);self.assertTrue(all(d.startswith('Due 1/') for _,d in before.values()))
+
 
 if __name__=='__main__':unittest.main()

@@ -7,9 +7,30 @@ import sys
 import time
 
 PROGRESS={'stage':'load_existing_authorization','started':time.monotonic()}
+BODY_BATCH=25
 
 
-def collect(path,header_budget=1000,body_budget=40,course_names=()):
+def from_school_box(row):
+    """True for mail the school mailbox passed on, whoever wrote it: a company or another school writing to
+    the school address shows no fju.edu.tw in From and often no course word in the subject. Delivered-To is
+    written by Gmail (the forward goes to the owner's "+school" address), Resent-From by the school server."""
+    message=row.get('message')
+    if message is None:return False
+    def header(name):return ' '.join(str(value) for value in message.get_all(name) or [])
+    return bool(re.search(r'\+school@',header('Delivered-To'),re.I) or re.search(r'[@.]fju\.edu\.tw\b',header('Resent-From'),re.I))
+
+
+def read_bodies(mailbox,client,uids):
+    """{message id: row with body}, many per request; whatever is missing is read one by one by the caller."""
+    found={}
+    for offset in range(0,len(uids),BODY_BATCH):
+        try:rows=mailbox.gmail_fetch(client,uids[offset:offset+BODY_BATCH],'BODY.PEEK[]<0.36000>')
+        except Exception:break
+        found.update((row['id'],row) for row in rows)
+    return found
+
+
+def collect(path,header_budget=1000,body_budget=200,course_names=()):
     spec=importlib.util.spec_from_file_location('academic_existing_mailbox',path)
     mailbox=importlib.util.module_from_spec(spec);spec.loader.exec_module(mailbox)
     errors=[];messages=[]
@@ -20,34 +41,40 @@ def collect(path,header_budget=1000,body_budget=40,course_names=()):
         PROGRESS['stage']='search_last_30_days'
         identifiers=mailbox.search(client,'SINCE',cutoff)
         selected=identifiers[-header_budget:]
-        candidates=[]
+        candidates=[];school=set();uids={}
         for offset in range(0,len(selected),100):
             PROGRESS.update(stage='read_message_headers',batch=offset//100+1,selected=len(selected))
-            rows=mailbox.gmail_fetch(client,selected[offset:offset+100],'BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]')
+            batch=selected[offset:offset+100]
+            rows=mailbox.gmail_fetch(client,batch,'BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE DELIVERED-TO RESENT-FROM)]')
+            # Only a shortcut for reading bodies together: the answer is matched by message id, never by position.
+            if len(rows)==len(batch):uids.update(zip((row['id'] for row in rows),batch))
             for row in rows:
+                if from_school_box(row):school.add(row['id'])
                 preview=mailbox.describe_gmail(row,12000)
                 text=preview.get('from','')+' '+preview.get('subject','')+' '+preview.get('body','')
-                if re.search(r'fju\.edu\.tw|TronClass|學校|系辦|助教|繳交|作業|期中|期末|課程|實驗報告|專題',text,re.I) or any(name and name in text for name in course_names):
+                if row['id'] in school or re.search(r'fju\.edu\.tw|TronClass|學校|系辦|助教|繳交|作業|期中|期末|課程|實驗報告|專題',text,re.I) or any(name and name in text for name in course_names):
                     candidates.append(row)
         # Body-only academic mail is a fixed scan limitation, reported in coverage rather than as a
         # failure; otherwise Gmail could never be marked complete and every digest would warn.
         body_reads=0
+        PROGRESS['stage']='read_academic_candidate_bodies'
+        bodies=read_bodies(mailbox,client,[uids[row['id']] for row in candidates[::-1][:body_budget] if row['id'] in uids])
         for row in reversed(candidates):
             value=mailbox.describe_gmail(row,12000)
             if body_reads<body_budget:
                 PROGRESS['stage']='read_academic_candidate_body'
                 try:
-                    value=mailbox.describe_gmail(mailbox.gmail_message(client,row['id']),12000)
-                    body_reads+=1
+                    value=mailbox.describe_gmail(bodies.get(row['id']) or mailbox.gmail_message(client,row['id']),12000)
+                    body_reads+=1;value['body_read']=True
                     if len(value.get('body',''))>=12000:errors.append('message_body_excerpt')
                 except Exception as exc:
                     errors.append('candidate_body_'+type(exc).__name__)
                     # Preserve every candidate header and end body reads on a broken socket.
                     body_reads=body_budget
             else:errors.append('candidate_body_budget_reached')
-            messages.append(value)
+            messages.append(dict(value,body_read=bool(value.get('body_read')),school_box=row['id'] in school))
         return {'gmail':{'messages':messages,'truncated':len(identifiers)>header_budget or len(candidates)>body_budget,
-                         'errors':sorted(set(errors)),'coverage':{'folder':'All Mail','days':30,'matched_headers':len(identifiers),'inspected_headers':len(selected),'academic_candidates':len(candidates),'read_messages':len(messages),'scan':'sender_subject_and_course_names_then_candidate_body','body_prefix_bytes':36000,'header_filter_only':True,'body_only_mail_may_be_missed':True}},
+                         'errors':sorted(set(errors)),'coverage':{'folder':'All Mail','days':30,'matched_headers':len(identifiers),'inspected_headers':len(selected),'academic_candidates':len(candidates),'school_box':len(school),'read_messages':len(messages),'scan':'sender_subject_and_course_names_then_candidate_body','body_prefix_bytes':36000,'header_filter_only':True,'body_only_mail_may_be_missed':True}},
                 'outlook':{'error':'not_authorized_or_unavailable','messages':[]}}
 
 

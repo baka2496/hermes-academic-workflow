@@ -48,14 +48,20 @@ def import_mail(workflow,bundle,*,observed_at=None):
     names=[c.get('name','') for c in courses if c.get('name')]
     for provider,status in bundle.items():
         if not isinstance(status,dict):continue
+        stored={item['id']:item.get('description') for item in workflow.inbox_items() if item['key'].startswith('mail:'+provider+'|')}
         items=[]
         for raw in status.get('messages',[]):
             if not isinstance(raw,dict) or not raw.get('id'):continue
             candidate=' '.join(str(raw.get(k) or '') for k in ('subject','from','body'))
             academic=bool(re.search(r'(?:fju\.edu\.tw|TronClass|學校|系辦|助教|繳交|作業|期中|期末|課程|實驗報告|專題)',candidate,re.I)) or any(name in candidate for name in names)
-            if not academic:continue
+            # Whatever reached the school mailbox counts, also from a sender outside the school (12/25).
+            if not academic and not raw.get('school_box'):continue
+            body=str(raw.get('body') or '')
+            # A body this scan did not get to must not wipe the one read before: the mail would look changed
+            # and be judged again from its subject alone, without its deadline.
+            if raw.get('body_read') is False:body=stored.get(str(raw['id'])) or body
             items.append(dict(id=str(raw['id']),kind='email',title=str(raw.get('subject') or '學業相關郵件'),
-                description=str(raw.get('body') or ''),sender=str(raw.get('from') or ''),course='',
+                description=body,sender=str(raw.get('from') or ''),course='',
                 published_at=raw.get('date'),needs_interpretation=True,
                 url=raw.get('url') or ('https://mail.google.com/mail/u/0/#all/'+format(int(raw.get('conversation') or raw['id']),'x') if provider=='gmail' and str(raw.get('conversation') or raw['id']).isdigit() else None)))
         errors=['not_authorized_or_unavailable'] if status.get('error') else list(status.get('errors',[]))
