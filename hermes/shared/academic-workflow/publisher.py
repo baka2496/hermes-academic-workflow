@@ -21,7 +21,9 @@ def styled(text,limit=4000):
     for line in text.split('\n'):
         strong=len(line)>4 and line.startswith('**') and line.endswith('**')
         if strong:line=line[2:-2]
-        if at+units(line)>limit:lines.append(line[:max(0,limit-at)]);break
+        if at+units(line)>limit:
+            if at<limit:lines.append(line.encode('utf-16-le')[:2*(limit-at)].decode('utf-16-le','ignore'))
+            break
         if strong:bold.append(dict(type='bold',offset=at,length=units(line)))
         lines.append(line);at+=units(line)+1
     return '\n'.join(lines),bold

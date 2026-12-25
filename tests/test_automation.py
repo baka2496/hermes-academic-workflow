@@ -459,6 +459,13 @@ class BriefTests(unittest.TestCase):
         for line in lines:
             if not line.startswith('**'):self.assertLessEqual(phone_width(line),PhoneDisplayTests.PHONE_LINE,line) # a long name may wrap, its date never
 
+    def test_nothing_due_and_no_trips_are_said_not_left_blank(self):
+        trip=dict(id='a',title='阿里山看日出',status='已選定',outbound_date='2026-12-19',return_date='2026-12-20')
+        self.assertTrue(self.build([],[trip])['text'].startswith('**📚 學業待辦（14 天內）**\n目前 14 天內沒有截止項目\n🧳 旅遊\n'))
+        self.assertEqual(self.build([],[])['text'],'**📚 學業待辦（14 天內）**\n14 天內沒有有日期的待辦\n\n🧳 沒有進行中的旅遊')
+        due=dict(course='作業系統',title='作業3',due_at='2026-11-18T00:00:00+08:00',human_state='open')
+        self.assertNotIn('沒有截止',self.build([due],[trip])['text'])
+
     def test_trips_waiting_for_a_decision_are_never_dropped(self):
         trips=[dict(id='a',title='阿里山兩天一夜看日出（雙人）',status='不符合',user_decision={'status':'pending'},outbound_date='2026-12-19',return_date='2026-12-20'),
                dict(id='b',title='大阪機票',status='不符合',user_decision={'status':'declined'},outbound_date='2026-12-27',return_date='2027-01-12'),

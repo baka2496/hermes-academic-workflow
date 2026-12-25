@@ -198,6 +198,11 @@ class CardRenderTests(unittest.TestCase):
         self.assertNotIn('**', plain)
         self.assertTrue(all(e['offset'] + e['length'] <= len(plain) for e in bold))
         self.assertEqual(len(publisher.styled('字' * 5000)[0]), 4000)
+        units = lambda text: len(text.encode('utf-16-le')) // 2
+        for text in ('📚' * 3000, '字' + '📚' * 3000, '字' * 3999 + '\n📚📚', '字' * 4000 + '\n後面', '字' * 3998 + '\n\n\n後面'):
+            plain = publisher.styled(text)[0]
+            self.assertTrue(3999 <= units(plain) <= 4000, units(plain))
+            self.assertTrue(text.startswith(plain))
 
         transport = publisher.TelegramTransport({})
         transport._credentials = ('t', '42')
