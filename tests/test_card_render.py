@@ -244,6 +244,7 @@ class CardRenderTests(unittest.TestCase):
         self.assertIsNone(smoke.brief_problem(good.replace('甲｜作業', '甲｜接下來的作業'), ['甲｜接下來的作業']))
         undated = good + '\n\n📝 沒寫期限\n乙｜補測\n重要\n\n丙｜填表'
         self.assertIsNone(smoke.brief_problem(undated, ['甲｜作業', '乙｜補測', '丙｜填表']))
+        self.assertIsNone(smoke.brief_problem(undated + '\n\n⚠️ 日期或紀錄矛盾：請核對原始資料', ['甲｜作業', '乙｜補測', '丙｜填表']))
         self.assertIn('沒有粗體：丙', smoke.brief_problem(undated, ['甲｜作業', '乙｜補測']))
         for bad in (good.replace('14 天內 1 項', '14 天內 1 項，另有 9 項沒日期'), undated.replace('\n\n甲', '\n\n📅 接下來\n甲'), good.replace('\n\n', '\n\n📅 接下來\n'), good.replace('\n\n', '\n\n📚 學業待辦（14 天內）\n'), good + '\n\n＊待核對：看原文', '最近有 1 項待辦。\n\n' + good):
             self.assertIsNotNone(smoke.brief_problem(bad, ['甲｜作業']), bad)

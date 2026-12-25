@@ -118,7 +118,7 @@ def brief_problem(text,bold):
     heading=re.search(r'(?m)^(?:📅\s*)?接下來\s*$',text)
     if heading and not re.search('今天、明天|已過期・',text[:heading.start()]):extra.append('接下來')
     if extra:return '又出現多餘的標題或說明：'+'、'.join(extra)
-    undated=text.partition('📝 沒寫期限\n')[2].partition('\n\n🧳')[0]
+    undated=text.partition('📝 沒寫期限\n')[2].partition('\n\n🧳')[0].partition('\n\n⚠️')[0]
     for block in filter(None,undated.split('\n\n')):
         if block.split('\n')[0].strip() not in {b.strip() for b in bold}:return '項目名稱沒有粗體：'+block.split('\n')[0]
     return layout_problem(text,bold)
