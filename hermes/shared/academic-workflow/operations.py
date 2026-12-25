@@ -224,10 +224,14 @@ def rate_undated(workflow,model,*,now=None,limit=8):
             label=re.sub(r'[*\s]+',' ',str(value.get('label') or '')).strip();pairs=[plain(label)[n:n+2] for n in range(len(plain(label))-1)]
             own=plain(' '.join(str(source[k] or '') for k in ('task','title','description')))
             share=lambda text:sum(x in text for x in pairs)/len(pairs) if pairs else 0
-            other=plain(' '.join(str(x[k] or '') for x in source['related'] for k in ('title','text')))
-            # A notice in English shares no characters with its Chinese name; there, only another notice's words tell.
-            foreign=len(re.findall(r'[\u4e00-\u9fff]',own))<len(re.findall(r'[A-Za-z]{2,}',str(source['title'] or '')+' '+str(source['description'] or '')))
-            value['label']=label;value['sound']=bool(pairs) and (share(own)>=1/3 or foreign and share(other)<1/3)
+            # A notice in English shares no characters with its Chinese name. There an answer is wrong when it names
+            # another task asked about in the same go; a notice about the same event may well use the same words.
+            same={x['title'] for x in source['related']}
+            taken=max([share(plain(str(x['task'] or '')+' '+str(x['title'] or ''))) for n,(_,x) in given.items() if n!=key and x['title'] not in same],default=0)
+            # Links and addresses are not English: a short Chinese notice with a form link stays Chinese.
+            words=re.sub(r'[!-~]*[/@][!-~]*',' ',str(source['title'] or '')+' '+str(source['description'] or ''))
+            foreign=len(re.findall(r'[\u4e00-\u9fff]',own))<len(re.findall(r'[A-Za-z]{2,}',words))
+            value['label']=label;value['sound']=bool(pairs) and (share(own)>=1/3 or foreign and taken<1/2)
             # Read against the day of the notice the words stand in; words found nowhere are no evidence.
             places=[(source['title'],source['written_on']),(source['description'],source['written_on'])]+[(x[k],x['written_on'] or source['written_on']) if k=='date' else (x[k],x['written_on']) for x in source['related'] for k in ('text','date')]
             # Two sentences may come back joined, without the "（二）" between them: each must stand in the same text.

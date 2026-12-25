@@ -598,6 +598,31 @@ class UndatedTests(Case):
         rate_undated(self.w,Rater({'Report outline':('must','','繳交期末報告架構')}),now=T('25','08:00'))
         self.assertIn('**寫作｜繳交期末報告架構**\n重要',self.brief(T('25','09:00'))['text'])
 
+    def test_a_notice_in_english_may_share_words_with_its_chinese_twin_but_not_with_another_task(self):
+        english='Every student must hand in an outline of the Taiwan project. It counts towards the final grade.'
+        self.post('a1','Taiwan project outline','寫作',action='hand in',text=english,published=T('20','09:00'))
+        self.post('a2','Taiwan project 專題大綱繳交','寫作',action='繳交專題大綱',text='請繳交專題大綱',published=T('20','09:00'))
+        self.post('a3','校外參訪家長同意書','班級活動',action='繳回參訪同意書',text='請繳回同意書',published=T('20','09:00'))
+        model=Rater({'Taiwan project outline':('must','','繳交專題大綱'),'Taiwan project 專題大綱繳交':('must','','繳交專題大綱'),'校外參訪家長同意書':('should','','繳回參訪同意書')})
+        rate_undated(self.w,model,now=T('25','08:00'))
+        self.assertIn('Taiwan project 專題大綱繳交',[x['title'] for row in model.calls[0]['items'] if row['title']=='Taiwan project outline' for x in row['related']])
+        rated={k:v for k,v in self.w.meta_items('rating:').items() if 'a1' in k}
+        self.assertEqual([(x['importance'],x['label']) for x in rated.values()],[('must','繳交專題大綱')])
+
+    def test_an_english_notice_never_gets_another_tasks_answer(self):
+        self.post('a1','Report outline','寫作',action='hand in',text='Every student must hand in an outline before the end of term.',published=T('20','09:00'))
+        self.post('a3','校外參訪家長同意書','班級活動',action='繳回參訪同意書',text='請繳回同意書',published=T('20','09:00'))
+        rate_undated(self.w,Rater({'Report outline':('optional','','繳回參訪同意書'),'校外參訪家長同意書':('should','','繳回參訪同意書')}),now=T('25','08:00'))
+        rated=[(x['importance'],x['label']) for k,x in self.w.meta_items('rating:').items() if 'a1' in k]
+        self.assertEqual(rated,[('should','')]) # still listed, under its own title
+
+    def test_a_link_does_not_make_a_short_notice_english(self):
+        link='https://docs.example.com/forms/d/e/AbCdEf-GhIjKl_MnOpQr/viewform?usp=send_form&entry.one=abc&entry.two=def&hl=zh'
+        self.post('a1','填寫表單','寫作',action='填寫表單',text='請填：'+link,published=T('20','09:00'))
+        rate_undated(self.w,Rater({'填寫表單':('must','','準備期末筆試')}),now=T('25','08:00'))
+        rated=[(x['importance'],x['label']) for x in self.w.meta_items('rating:').values()]
+        self.assertEqual(rated,[('should','')])
+
     def test_midterm_seating_ends_when_the_final_is_announced(self):
         self.post('a1','期中考座位表公告',action='確認自己的期中考教室及座位',text='請確認座位',published='2026-10-31T11:00:00+08:00')
         model=Rater({'期中考座位表公告':('must','','確認期中考座位')})
@@ -652,7 +677,7 @@ class UndatedTests(Case):
 
     def test_the_code_works_out_quoted_days(self):
         thursday=datetime(2026,10,29).date();monday=datetime(2026,11,16).date()
-        for quote,day,expected in (('本週五',thursday,'2026-10-30'),('下禮拜',monday,'2026-11-29'),('下禮拜一',monday,'2026-11-23'),('明天',thursday,'2026-10-30'),('週二',thursday,'2026-11-03'),('上週二',thursday,'2026-10-20'),('原則上週五前交',thursday,'2026-10-30'),('晚上星期五截止',thursday,'2026-10-30'),('線上週五說明會',thursday,'2026-10-30'),('線上週會',thursday,None),('以上週期',thursday,None),('上週二發的，本週五前交',thursday,'2026-10-30'),('12/1 5:00',thursday,'2026-12-01'),('12/2 09:10',thursday,'2026-12-02'),
+        for quote,day,expected in (('本週五',thursday,'2026-10-30'),('下禮拜',monday,'2026-11-29'),('下禮拜一',monday,'2026-11-23'),('明天',thursday,'2026-10-30'),('週二',thursday,'2026-11-03'),('上週二',thursday,'2026-10-20'),('原則上週五前交',thursday,'2026-10-30'),('晚上星期五截止',thursday,'2026-10-30'),('線上週五說明會',thursday,'2026-10-30'),('線上週會',thursday,None),('如下週五前繳交',thursday,'2026-11-06'),('以下週五為準',thursday,'2026-11-06'),('線下下週五',thursday,'2026-11-06'),('下下週五',thursday,'2026-11-13'),('線下週五說明會',thursday,'2026-10-30'),('以下週期',thursday,None),('下週期中考',thursday,'2026-11-08'),('以上週期',thursday,None),('上週二發的，本週五前交',thursday,'2026-10-30'),('12/1 5:00',thursday,'2026-12-01'),('12/2 09:10',thursday,'2026-12-02'),
                 ('活動日期：115年12月16日(星期三)',thursday,'2026-12-16'),('１１／１１～１１／１３',thursday,'2026-11-13'),('1/5',datetime(2026,12,20).date(),'2027-01-05'),
                 ('12/16（四）',thursday,None),('學期末前',thursday,None),('一週內',thursday,None),('每週五',thursday,None),('每個禮拜五',thursday,None)):
             found=focus.day_in(quote,day);self.assertEqual(found and found.isoformat(),expected,quote)

@@ -105,7 +105,8 @@ def _title_day(item):
 
 
 # "每週五" comes back every week, so it names no last day; 原則上週五 and 線上週三 are not last week.
-RELATIVE=re.compile(r'(?<!每)(?<!每個)(?:(今天|今日|本日|明天|明日|後天)|(下下|(?<![以線如底])下|(?<![早晚線堂則本以加馬際實路])上上?|本|這)?個?(?:週|周|星期|禮拜)([一二三四五六日天])?)')
+# 如下週五 and 以下週五為準 are next week (read as this week they ended a task early), 線下下週五 too; 以下週期 is no week.
+RELATIVE=re.compile(r'(?<!每)(?<!每個)(?:(今天|今日|本日|明天|明日|後天)|((?<![線底])下下?|(?<![早晚線堂則本以加馬際實路])上上?|本|這)?個?(?:[週周](?!期(?![中末限]))|星期|禮拜)([一二三四五六日天])?)')
 AHEAD={'明天':1,'明日':1,'後天':2}
 
 
