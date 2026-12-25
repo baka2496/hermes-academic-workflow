@@ -6,7 +6,7 @@ questions with keywords and never asked for a file, a follow-up without keywords
 tool has nothing to give. Each case here checks the answer against the stored source data, the time
 taken, and that the bot only used academic_workflow (no file searching, no hand-off to other bots).
 
-    <telethon python> tests/live/telegram_smoke.py [--out test-screenshots] [--only N,N]
+    <telethon python> tests/live/telegram_smoke.py [--out test-screenshots] [--only N,N or part of a case name]
 
 Needs the Telethon session at C:\\Users\\shiro\\tools\\telegram-mcp-private\\academic-test and
 TELEGRAM_API_ID / TELEGRAM_API_HASH in the Windows user environment. Sends real messages.
@@ -137,9 +137,13 @@ def cases(now):
     def unknown(r):
         if not re.search(r'找不到|沒有|未確認|不在',r['text']):return '沒有說找不到這門課'
     result.append(dict(name='不存在的課',send=fake+'有什麼作業',expect='text',check=unknown))
-    # The brief is sent as a to-do card image when one can be rendered, otherwise as a 📚 text list.
+    # 12/25: the owner wanted text that is easy to read, not a picture, with a blank line between items.
     def brief_sent(r):
-        if '📚' not in r['text'] and not r['documents']:return '沒有待辦卡片也沒有 📚 清單'
+        if r['documents']:return '應該用文字回答，卻傳了圖片'
+        if '📚' not in r['text']:return '沒有 📚 清單'
+        if '**' in r['text']:return '粗體符號 ** 直接露出來'
+        if len(r['bold'])<2:return '項目名稱沒有粗體'
+        if r['text'].count('・')>=2 and r['text'].count('\n\n')<2:return '項目之間沒有空行，擠成一團'
     result.append(dict(name='近況清單',send='最近有什麼事',expect='text',check=brief_sent))
     # 12/12: "企業資源規劃NEO的密碼" got "use Vault" although the course handout states the default password.
     handout=course_password()
@@ -208,10 +212,12 @@ async def ask(client,case):
     replies=sorted(replies,key=lambda m:m.id)
     first_useful=next((m for m in replies if (m.file if case['expect']=='document' else m.raw_text)),None)
     seconds=round((first_useful.date.timestamp() if first_useful else time.time())-sent.date.timestamp())
-    return dict(sent=dict(text=case['send'],date=sent.date.astimezone().strftime('%H:%M:%S')),started=sent.date.timestamp(),
+    from telethon.extensions import html as rich
+    from telethon.tl.types import MessageEntityBold
+    return dict(bold=[t for m in replies for e,t in m.get_entities_text() if isinstance(e,MessageEntityBold)],sent=dict(text=case['send'],date=sent.date.astimezone().strftime('%H:%M:%S')),started=sent.date.timestamp(),
         seconds=seconds,text='\n'.join(m.raw_text for m in replies if m.raw_text),
         documents=[dict(name=m.file.name or '圖片',size=m.file.size) for m in replies if m.file],
-        messages=[dict(out=False,date=m.date.astimezone().strftime('%H:%M:%S'),text=m.raw_text or '',
+        messages=[dict(out=False,date=m.date.astimezone().strftime('%H:%M:%S'),text=m.raw_text or '',html=rich.unparse(m.raw_text or '',m.entities or []),
             file=((m.file.name or '圖片')+'（'+str(round(m.file.size/1024))+' KB）') if m.file else None) for m in replies])
 
 
@@ -242,7 +248,7 @@ def render(results,out):
     for r in results:
         rows.append('<div class="b me">'+html.escape(r['sent']['text'])+'<span class="t">'+r['sent']['date'][:5]+'</span></div>')
         for m in r['messages']:
-            body=('📄 '+html.escape(m['file'])+'\n' if m['file'] else '')+html.escape(m['text'])
+            body=('📄 '+html.escape(m['file'])+'\n' if m['file'] else '')+m['html']
             rows.append('<div class="b bot">'+body.strip()+'<span class="t">'+m['date'][:5]+'</span></div>')
         if r['case']!='開新對話':
             ok=not r['problems']
@@ -286,7 +292,7 @@ async def main():
     await client.connect()
     if not await client.is_user_authorized():sys.exit('Telethon session not authorized')
     plan=cases(datetime.now(timezone.utc).astimezone())
-    if args.only:plan=[plan[0]]+[plan[int(i)] for i in args.only.split(',')]
+    if args.only:plan=[plan[0]]+[plan[int(i)] if i.isdigit() else next(c for c in plan if i in c['name']) for i in args.only.split(',')]
     results=[]
     for case in plan:
         reply=await ask(client,case)
