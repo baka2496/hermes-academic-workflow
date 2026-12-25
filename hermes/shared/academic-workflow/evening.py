@@ -58,25 +58,6 @@ def _until(x):
     return ('24:00' if hhmm=='00:00' else hhmm)+' 截止'
 
 
-def message(p,label,short_course):
-    lines=[header(p)]
-    if p['off']:lines.append('🎉 '+p['off']+'，不用上課')
-    if p['exams']:
-        lines.append('📝 考試')
-        for x in p['exams']:
-            lines+=['• '+label(x),'  '+_exam_time(x)+_doubt(x)]
-            if focus.place_text(x):lines.append('  📍 '+focus.place_text(x))
-    if p['classes']:
-        lines.append('🏫 上課')
-        for c in p['classes']:
-            lines+=['• '+c['time'].partition('–')[0]+' '+short_course(c['name']),'  '+(c['note'] or '📍 '+(c.get('location') or '教室未確認'))]
-    if p['due']:
-        lines.append('📌 明天截止')
-        for x in p['due']:lines+=['• '+label(x),'  '+_until(x)+_doubt(x)]
-    if p['calendar_error']:lines.append('ℹ️ 課表讀不到，有沒有課未確認')
-    return lines
-
-
 def caption(p,label,short_course):
     """The line shown in the phone's notification: the first thing tomorrow."""
     parts=[]
@@ -100,20 +81,29 @@ def card(p,clock,due_parts,short_course):
         items=[]
         for x in p['exams']:
             row=due_parts(x);row.update(due_text=_exam_time(x),countdown='',kind='urgent');items.append(row)
-        sections.append(dict(kind='urgent',label='考試',items=items))
+        sections.append(dict(kind='urgent',icon='📝',label='考試',items=items))
     if p['classes']:
-        sections.append(dict(kind='upcoming',label='上課',items=[dict(course=c['time'],title=short_course(c['name']),
+        sections.append(dict(kind='upcoming',icon='🏫',label='上課',items=[dict(course=c['time'],title=short_course(c['name']),
             due_text=c['note'],place='' if c['cancelled'] else (('平常 ' if c['note'] and c.get('location') else '')+(c.get('location') or '教室未確認')),countdown='',
             tentative=bool(c['note']) and not c['cancelled'],tentative_label='未確認',conflict=False,kind='later' if c['cancelled'] else 'upcoming') for c in p['classes']]))
     if p['due']:
         items=[]
         for x in p['due']:
             row=due_parts(x);row.update(due_text=_until(x),countdown='',kind='urgent');items.append(row)
-        sections.append(dict(kind='urgent',label='明天截止',items=items))
+        sections.append(dict(kind='urgent',icon='📌',label='明天截止',items=items))
     notes=[]
     if p['off']:notes.append('🎉 '+p['off']+'，不用上課')
-    if any(x.get('confidence')=='needs_check' for x in p['exams']+p['due']):notes.append('＊標記「待核對」的日期由公告推導，請以原公告為準')
+    if any(x.get('deadline_conflicts') for x in p['exams']+p['due']):notes.append('⚠️ 日期矛盾：請核對原公告')
+    if any(x.get('confidence')=='needs_check' and not x.get('deadline_conflicts') for x in p['exams']+p['due']):notes.append('＊待核對：日期讀自公告，請看原文')
     if p['calendar_error']:notes.append('ℹ️ 課表讀不到，有沒有課未確認')
-    bits=[(len(p['exams']),'場考試'),(len([c for c in p['classes'] if not c['cancelled']]),'堂課'),(len(p['due']),'項截止')]
+    bits=[(len(p['exams']),'場考試'),(len([c for c in p['classes'] if not c['note']]),'堂課'),(len([c for c in p['classes'] if c['note'] and not c['cancelled']]),'堂課未確認'),(len(p['due']),'項截止')]
     return dict(title=header(p),subtitle='、'.join(str(n)+' '+t for n,t in bits if n),date_label=clock.strftime('%m/%d %H:%M'),
         tone='urgent' if p['exams'] else 'default',sections=sections,empty_text=(p['off']+'，不用上課') if p['off'] else '明天沒有安排',notes=notes if sections else [n for n in notes if '不用上課' not in n],footer_hint='')
+
+
+def for_text(spec,p):
+    """The card's data for the text message: a day off, or how much there is, comes right under the title."""
+    off='🎉 '+p['off']+'，不用上課' if p['off'] else ''
+    several=len(p['exams'])+len(p['classes'])+len(p['due'])>1
+    return dict(spec,lead=off or (spec['subtitle'] if several else ''),notes=[n for n in spec['notes'] if n!=off],
+        empty_text='' if off else spec['empty_text'])

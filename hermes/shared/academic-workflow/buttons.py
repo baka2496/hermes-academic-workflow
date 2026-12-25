@@ -1,4 +1,4 @@
-"""「做完了」「不用管」「晚點提醒」 under the academic cards.
+"""「做完了」「不用管」「晚點提醒」 under the academic messages.
 
 The scheduler sends a card with a keyboard; the gateway's plugin receives the tap (Hermes checks first that
 the owner pressed it) and calls press(). A tap only changes our own list of marks: nothing is submitted,
@@ -70,15 +70,15 @@ def press(workflow,payload,*,now):
     card,action=(parts+['',''])[:2]
     name='keyboard:'+card
     record=workflow.get_meta(name) if card.isalnum() else None
-    if not record:return '這張卡片太舊了，傳「最近有什麼事」給我看最新的。',None
+    if not record:return '這則訊息太舊了，傳「最近有什麼事」給我看最新的。',None
     if action=='b':return '',keyboard(card,record)
-    if action not in {'d','x','s','u'}:return '看不懂這個按鈕，請用最新的卡片。',None
+    if action not in {'d','x','s','u'}:return '看不懂這個按鈕，請用最新的訊息。',None
     items=record['items'];left=_open(record)
     if len(parts)>2:
         n=int(parts[2]) if parts[2].isdigit() else -1
-        if not 0<=n<len(items):return '找不到這一項，請用最新的卡片。',keyboard(card,record)
+        if not 0<=n<len(items):return '找不到這一項，請用最新的訊息。',keyboard(card,record)
     elif len(left)==1 and action!='u':n=left[0][0]
-    elif not left:return '這張卡片都處理完了。',keyboard(card,record)
+    elif not left:return '這則訊息的項目都處理完了。',keyboard(card,record)
     else:return '是哪一項？',keyboard(card,record,action)
     item=items[n];label=item['label']
     if action=='u':

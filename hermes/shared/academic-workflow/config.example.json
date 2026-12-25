@@ -18,6 +18,8 @@
   "followup_until_hour": 22,
   "max_followups_per_day": 2,
   "digest_items": 5,
+  "digest_image": false,
+  "brief_image": false,
   "health_alert_after_minutes": 120,
   "scheduler_alert_after_failures": 3,
   "preparation_enabled": true,

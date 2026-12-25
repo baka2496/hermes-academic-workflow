@@ -13,6 +13,22 @@ from native import commander_scope
 from operations import export_agenda
 
 
+def styled(text,limit=4000):
+    """(plain text, Telegram entities): each whole line in "**…**" becomes bold, so no title needs escaping.
+    Telegram counts UTF-16 units, where most emoji take two."""
+    units=lambda part:len(part.encode('utf-16-le'))//2
+    lines=[];bold=[];at=0
+    for line in text.split('\n'):
+        strong=len(line)>4 and line.startswith('**') and line.endswith('**') and '**' not in line[2:-2]
+        if strong:line=line[2:-2]
+        if at+units(line)>limit:
+            if at<limit:lines.append(line.encode('utf-16-le')[:2*(limit-at)].decode('utf-16-le','ignore'))
+            break
+        if strong:bold.append(dict(type='bold',offset=at,length=units(line)))
+        lines.append(line);at+=units(line)+1
+    return '\n'.join(lines),bold
+
+
 class TelegramTransport:
     def __init__(self,config):self.config=config;self._credentials=None
 
@@ -59,7 +75,9 @@ class TelegramTransport:
 
     def send_text(self,text,buttons=None):
         _,chat=self.credentials()
-        body={'chat_id':chat,'text':text[:4000],'disable_web_page_preview':True}
+        plain,bold=styled(text)
+        body={'chat_id':chat,'text':plain,'disable_web_page_preview':True}
+        if bold:body['entities']=bold
         if buttons:body['reply_markup']=buttons
         result=self.request('sendMessage',json.dumps(body,ensure_ascii=False).encode('utf-8'))
         return {'message_id':str(result['message_id'])}
@@ -154,11 +172,6 @@ def soon_label(soon,clock):
     return '今天、明天' if all(near(x,clock) or x.get('due_at') and _to_clock_tz(x['due_at'],clock)<=clock for x in soon) else '提醒'
 
 
-def item_lines(item,clock):
-    where=focus.place_text(item)
-    return ['• '+item_label(item),'  '+due_line(item,clock)]+(['  📍 '+where] if where else [])
-
-
 def due_line(item,clock):
     if not item.get('due_at'):return '日期未確認'
     due=_to_clock_tz(item['due_at'],clock)
@@ -189,22 +202,11 @@ def digest_sections(active,clock,*,shown,urgent_keys=()):
     return late,soon,upcoming,left
 
 
-def digest_message(active,clock,*,header,shown,urgent_keys=()):
-    """Phone message: what is due soon, each item as 「課程｜標題」 plus its time on the next line."""
-    late,soon,upcoming,left=digest_sections(active,clock,shown=shown,urgent_keys=urgent_keys)
-    lines=[header]
-    if late:
-        lines.append('⛔ 已過期、還沒完成')
-        for item in late:lines+=['• '+item_label(item),'  '+datetime.fromisoformat(item['due_at']).strftime('%m/%d %H:%M')+' 截止']
-    if soon:
-        lines.append('⏰ '+soon_label(soon,clock))
-        for item in soon:lines+=item_lines(item,clock)
-    if upcoming:
-        lines.append('📅 接下來')
-        for item in upcoming:lines+=item_lines(item,clock)
-    if not soon and not upcoming:lines.append('• 目前沒有有日期的待辦')
-    if left:lines.append('＋另有 '+str(left)+' 項（較晚或沒日期）')
-    return lines
+def digest_message(active,clock,**about):
+    """The daily card as phone text. Built from the card's own data: a second builder had drifted, and wrote
+    a deadline the card called 12/06 24:00 as 12/07 00:00."""
+    import card_render
+    return card_render.build_card_text(digest_card_spec(active,clock,**about))
 
 
 def _card_due_parts(item,clock,*,is_late=False):
@@ -248,9 +250,9 @@ def digest_card_spec(active,clock,*,header,shown,urgent_keys=(),packages=0,gaps=
     if left:notes.append('＋另有 '+str(left)+' 項（較晚或沒日期）')
     shown_items=late+soon+upcoming
     if any(x.get('deadline_conflicts') for x in shown_items):
-        notes.append('⚠️ 標記「日期矛盾」的項目有多個不同截止日，請核對原公告')
+        notes.append('⚠️ 日期矛盾：請核對原公告')
     if any(x.get('confidence')=='needs_check' and not x.get('deadline_conflicts') for x in shown_items):
-        notes.append('＊標記「待核對」的日期由公告推導，請以原公告為準')
+        notes.append('＊待核對：日期讀自公告，請看原文')
     if packages:notes.append('📎 附 '+str(packages)+' 份準備材料')
     if gaps:notes.append('ℹ️ '+'、'.join(gaps)+' 沒讀完整，可能漏列')
     if parked:notes.append('ℹ️ '+str(parked)+' 項準備材料卡住')
@@ -434,28 +436,21 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
     shown=int(config.get('digest_items',5))
     urgent_keys={risk_items[x] for x in fresh_risk if slot.startswith('urgent:') or x in later}
     header='📚 新材料' if followup else '📚 今日學業' if not slot.startswith('urgent:') else '⏰ 你要我提醒的' if {risk_items[x] for x in fresh_risk}<={risk_items[x] for x in later} else '⚠️ 期限提醒'
-    lines=digest_message(active,clock,header=header,shown=shown,urgent_keys=urgent_keys)
-    if packages:lines.append('📎 附 '+str(len(packages))+' 份準備材料')
-    gaps=missing_sources(workflow)
-    if gaps:lines.append('ℹ️ '+'、'.join(gaps)+' 沒讀完整，可能漏列')
-    if parked:lines.append('ℹ️ '+str(len(parked))+' 項準備材料卡住')
-    lines.append('要看全部，傳「最近有什麼事」給我')
+    about=dict(header=header,shown=shown,urgent_keys=urgent_keys,packages=len(packages),gaps=missing_sources(workflow),parked=len(parked))
     key='digest:'+slot+':'+fingerprint
     # An undelivered row with the same slot and content stays as history; a retry needs its own key.
     earlier=sum(1 for x in workflow.publications() if x['key']==key or x['key'].startswith(key+':retry'))
     if earlier:key+=':retry'+str(earlier)
-    payload=dict(type='digest',title='學業總覽與學習準備',message='\n'.join(lines),artifacts=artifacts,
+    payload=dict(type='digest',title='學業總覽與學習準備',message=digest_message(active,clock,**about),artifacts=artifacts,
         fingerprint=fingerprint,package_keys=[x['key'] for x in packages],source_versions={k:v['revision'] for k,v in current.items()},slot=slot,alert_keys=risk)
-    if config.get('digest_image',True) is not False:
+    if config.get('digest_image'):
         try:
             import card_render
-            spec=digest_card_spec(active,clock,header=header,shown=shown,urgent_keys=urgent_keys,
-                packages=len(packages),gaps=gaps,parked=len(parked))
+            spec=digest_card_spec(active,clock,**about)
             card_path=card_render.render_card_png(config,spec,folder/'今日學業.png',timeout=30)
             if card_path:
                 payload['photo']=dict(path=str(card_path),sha256=hashlib.sha256(card_path.read_bytes()).hexdigest())
-                payload['caption']=digest_caption(active,clock,header=header,shown=shown,urgent_keys=urgent_keys,
-                    packages=len(packages),gaps=gaps,parked=len(parked))
+                payload['caption']=digest_caption(active,clock,**about)
         except Exception as exc:
             import logging;logging.getLogger(__name__).warning('digest card render failed: %s',exc)
     late,soon,upcoming,_=digest_sections(active,clock,shown=shown,urgent_keys=urgent_keys)
@@ -476,7 +471,7 @@ def prepare_digest(workflow,config,*,native=None,now=None,force=False):
 
 def prepare_evening(workflow,config,*,now=None):
     """One message the evening before a day with an exam, a class, a deadline or an unexpected day off."""
-    import brief,evening
+    import brief,card_render,evening
     clock=datetime.fromisoformat(iso(now))
     if config.get('evening_brief',True) is False:return {'state':'off'}
     if clock.hour<int(config.get('evening_hour',21)):return {'state':'waiting_evening'}
@@ -494,13 +489,12 @@ def prepare_evening(workflow,config,*,now=None):
     # A computer that wakes up late still reports an exam, but not an ordinary day in the middle of the night.
     if clock.hour>=NIGHT and not plan['exams']:return {'state':'too_late'}
     asked=plan['exams']+plan['due']
-    payload=dict(type='digest',evening=True,title='明天的安排',message='\n'.join(evening.message(plan,item_label,brief.short_course)),artifacts=[],
+    spec=evening.card(plan,clock,lambda x:_card_due_parts(x,clock),brief.short_course)
+    payload=dict(type='digest',evening=True,title='明天的安排',message=card_render.build_card_text(evening.for_text(spec,plan)),artifacts=[],
         fingerprint=digest([slot,[(x['id'],x['due_at']) for x in asked],[c['name']+c['note'] for c in plan['classes']],plan['off']]),package_keys=[],
         source_versions={x['key']:x['revision'] for x in agenda},slot=slot,alert_keys=[digest([x['id'],x['due_at'],24]) for x in asked])
-    if config.get('digest_image',True) is not False and (asked or plan['classes']):
+    if config.get('digest_image') and (asked or plan['classes']):
         try:
-            import card_render
-            spec=evening.card(plan,clock,lambda x:_card_due_parts(x,clock),brief.short_course)
             path=card_render.render_card_png(config,spec,workflow.root/'deliveries'/clock.date().isoformat()/payload['fingerprint'][:16]/'明天.png',timeout=30)
             if path:
                 payload['photo']=dict(path=str(path),sha256=hashlib.sha256(path.read_bytes()).hexdigest())

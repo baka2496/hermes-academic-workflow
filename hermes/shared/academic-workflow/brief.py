@@ -19,6 +19,12 @@ TAIPEI=timezone(timedelta(hours=8))
 DONE_TRIP={'已完成','已取消','已結束','已放棄'}
 
 
+def due_label(item,due,clock):
+    """An exam always says what time: "12/28（一）" alone hid that it starts at 09:10."""
+    import focus
+    return focus.when_text(item,clock) if item.get('all_day') or item.get('exam') else when(due,clock)
+
+
 def when(due,clock):
     # TronClass writes "end of 12/01" as 12/02 00:00. The daily digest says 12/01 24:00; this list
     # said 12/02, so the same homework showed two different days (11/25).
@@ -95,7 +101,7 @@ def academic(workflow,clock,days,slots=None):
         # Never guess a countdown or overdue status when the date is unverified or conflicting.
         is_overdue=bool(not tentative and hours<=0)
         near=not conflict and hours>0 and focus.due_day(item)<=tomorrow
-        shown_when=focus.when_text(item,clock).replace(' ','') if item.get('all_day') else when(due,clock)
+        shown_when=due_label(item,due,clock)
         cd='' if tentative else ('已過期' if is_overdue else ('還有 '+str(max(1,int(hours)))+' 小時') if hours<24 else ('還有 '+str(int(hours//24))+' 天'))
         # Same rule as the overview table: a date read out of an announcement still needs checking.
         shown.append(dict(due=due,course=course,title=title,name=(course+' ' if course else '')+title,
@@ -153,10 +159,10 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
     if urgent:
         sections.append(dict(kind='urgent',label='今天、明天',items=[_row(x,'urgent') for x in urgent]))
     if upcoming:
-        sections.append(dict(kind='upcoming',label=str(days)+' 天內待辦',items=[_row(x,'upcoming') for x in upcoming]))
+        sections.append(dict(kind='upcoming',label='接下來',items=[_row(x,'upcoming') for x in upcoming]))
     if trips_enabled:
         if trips_list is None:
-            sections.append(dict(kind='later',label='旅遊',items=[dict(course='旅遊',title='旅遊紀錄讀不到（未確認）',due_text='',countdown='',tentative=True,conflict=False,kind='later')]))
+            sections.append(dict(kind='later',icon='🧳',label='旅遊',items=[dict(course='旅遊',title='旅遊紀錄讀不到（未確認）',due_text='',countdown='',tentative=True,conflict=False,kind='later')]))
         elif trips_list:
             t_rows=[]
             for t in trips_list:
@@ -164,16 +170,17 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
                 due_t=t.get('when','')+('｜'+t.get('status','') if t.get('status') else '')+('｜⚠️紀錄矛盾：'+'、'.join(probs) if probs else '')
                 t_rows.append(dict(course='旅遊',title=t.get('name',''),due_text=due_t,countdown='',
                     tentative=False,conflict=bool(probs),conflict_label='紀錄矛盾',kind='upcoming'))
-            sections.append(dict(kind='upcoming',label='旅遊',items=t_rows))
+            sections.append(dict(kind='upcoming',icon='🧳',label='旅遊',items=t_rows))
     notes=[]
     extra=[]
     if later:extra.append(str(later)+' 項較晚')
     if undated:extra.append(str(undated)+' 項日期待確認')
     if extra:notes.append('＋另有 '+'、'.join(extra))
     if any(x.get('conflict') for x in items) or (trips_enabled and trips_list and any(t.get('problems') for t in trips_list)):
-        notes.append('⚠️ 標記「日期矛盾」的項目有紀錄衝突，請核對原始資料')
+        notes.append('⚠️ 日期或紀錄矛盾：請核對原始資料')
     if any(x.get('tentative') and not x.get('conflict') for x in items):
-        notes.append('＊標記「待核對」的日期由公告推導，請以原公告為準')
+        notes.append('＊待核對：日期讀自公告，請看原文')
+    if trips_enabled and trips_list==[]:notes.append('🧳 沒有進行中的旅遊')
     subtitle='共 '+str(len(items))+' 項待辦' if items else '目前 '+str(days)+' 天內沒有截止項目'
     return dict(
         title='📚 學業待辦（'+str(days)+' 天內）',
@@ -190,46 +197,29 @@ def brief_card_spec(items,later,undated,clock,*,days=14,trips_list=None,trips_en
 def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
     clock=datetime.fromisoformat(now) if now else datetime.now().astimezone()
     items,later,undated=academic(workflow,clock,days,slots=calendar(config,'課表',now=clock.isoformat()).get('courses'))
-    lines=['📚 學業（'+str(days)+' 天內）']
-    # One line when it fits the phone; otherwise the date goes under the name instead of being pushed off.
-    for x in items:
-        line='• '+x['name']+'｜'+x['when']+('＊' if x['tentative'] else '')
-        lines+=[line] if width(line)<=PHONE_LINE else ['• '+x['name'],'  '+line.split('｜')[-1]]
-        if x.get('place'):lines.append('  📍 '+x['place'])
-    if not items:lines.append('• 沒有')
-    extra=[]
-    if later:extra.append(str(later)+' 項較晚')
-    if undated:extra.append(str(undated)+' 項日期待確認')
-    if extra:lines.append('＋另有 '+'、'.join(extra))
-    if any(x['tentative'] for x in items):lines.append('＊日期由公告推導，待核對')
     include_trips=bool(config.get('include_trips'))
     found=None
     if include_trips:
         trip_path=config.get('trip_opportunities') or str(Path(config.get('hermes_root',''))/'shared/travel-workflow/opportunities.json')
         found=trips(trip_path,clock)
-        lines.append('🧳 旅遊')
-        if found is None:lines.append('• 旅遊紀錄讀不到（未確認）')
-        else:
-            for x in found:
-                lines.append('• '+x['name'])
-                lines.append('  '+x['when']+'｜'+x['status']+('｜⚠️紀錄矛盾：'+'、'.join(x['problems']) if x['problems'] else ''))
-            if not found:lines.append('• 沒有進行中的旅遊')
+    import card_render
+    spec=brief_card_spec(items,later,undated,clock,days=days,trips_list=found,trips_enabled=include_trips)
     files=[]
     reply=''
-    if render_image and config.get('brief_image',True) is not False and (items or later or undated or include_trips):
+    if render_image and config.get('brief_image') and (items or later or undated or include_trips):
         try:
             from uuid import uuid4
-            import card_render
             folder=Path(config.get('state_dir') or workflow.root)/'cards'
             target=folder/('brief_'+clock.strftime('%Y%m%d%H%M%S')+'_'+uuid4().hex[:4]+'.png')
-            spec=brief_card_spec(items,later,undated,clock,days=days,trips_list=found,trips_enabled=include_trips)
             saved=card_render.render_card_png(config,spec,target,run=run,timeout=15)
             if saved:
                 files=[str(saved)]
                 reply='回覆時先用一句簡短結論點出最近待辦，再單獨一行寫 MEDIA:檔案路徑 傳送深色待辦卡片；若沒有圖片再照貼 text 全文。'
         except Exception as exc:
             import logging;logging.getLogger(__name__).warning('brief card render failed: %s',exc)
-    out=dict(text='\n'.join(lines),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
+    # The question was just asked, so the text leaves out the card's closing hint. With only trips listed it
+    # still says that no schoolwork is due.
+    out=dict(text=card_render.build_card_text(dict(spec,footer_hint='',lead='' if items or not spec['sections'] else spec['subtitle'])),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
         academic_later=later,academic_undated=undated,trips=found,trips_enabled=include_trips,generated_at=clock.isoformat(timespec='minutes'))
     if files:
         out['files']=files
@@ -442,7 +432,7 @@ def course(workflow,name,*,now=None,announcements=3,query='',slots=None):
             desc_limit=min(1500,max(300,2400//max(1,non_ann)))
             for item in shown_open:
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
-                line='• '+short_title(item.get('title'),title)+'｜'+((focus.when_text(item,clock) if item.get('all_day') else when(due,clock)) if due else '日期待確認')
+                line='• '+short_title(item.get('title'),title)+'｜'+(due_label(item,due,clock) if due else '日期待確認')
                 lines+=[line] if width(line)<=PHONE_LINE else line.split('｜',1)[:1]+['  '+line.split('｜')[-1]]
                 if focus.place_text(item):lines.append('  📍 '+focus.place_text(item))
                 source=raw.get(item['key'],{})

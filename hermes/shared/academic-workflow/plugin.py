@@ -67,8 +67,8 @@ PHONE_FORMAT=('\n手機排版：不要用表格、│ 分欄或三個反引號�
               '整行 18 字內避免折行，最多五項；action=brief 的清單例外，照貼全文不刪項。')
 # "最近有什麼事" was answered by picking five items from action=status, which dropped the travel
 # section and the undated/later counts; brief.build is the one complete list for those questions.
-BRIEF_RULE=('問近況（最近／目前有什麼事、重要的事、待辦）時用 action=brief：若回傳有 files，第一行一句簡短結論點出最近待辦與總數，'
-            '接著單獨一行寫 MEDIA:路徑 傳送深色待辦卡片（不用把 text 整段重複貼上）；若沒有 files，則一句結論後逐行貼上它的 text，'
+BRIEF_RULE=('問近況（最近／目前有什麼事、重要的事、待辦）時用 action=brief：第一行一句簡短結論點出最近待辦與總數，空一行後原樣貼上它的 text，'
+            '前後的 **（粗體）、空行和 📍 都要照留，不要改成項目符號或擠成一段；只有回傳有 files 時，才改成單獨一行寫 MEDIA:路徑 傳圖、不重複貼 text。'
             '不可刪項、不可改日期或狀態、不補清單外事項；有「⚠️紀錄矛盾」要照實請本人確認。問單一事項細節才用 action=status。')
 
 
@@ -158,7 +158,7 @@ def course_prefetch(workflow,text,slots=None):
 
 def register_buttons(ctx,config,workflow):
     """Answer taps on 做完了／不用管／晚點提醒. The scheduler adds buttons only while this mark is set, so a
-    Hermes version without button support gets plain cards instead of dead buttons."""
+    Hermes version without button support gets plain messages instead of dead buttons."""
     import buttons
     from publisher import TelegramTransport
     transport=TelegramTransport(config)
@@ -384,7 +384,7 @@ def register(ctx):
     # commander's Telegram toolsets leave 'skills' off; for a day the bot had no academic tool and told the
     # owner to use Vault for a password printed in the course handout. A plugin's own toolset is on by default.
     ctx.register_tool(name='academic_workflow',toolset=TOOLSET,schema={
-        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；有待辦時會附深色卡片圖 files，一句結論後用 MEDIA:路徑傳圖，無圖則照貼 text 不刪）；course=某門課（key=課名）的最新公告、開學公告索引、討論區、待辦、尚未開放作業與課程教材，含附件檔名；帶 text=關鍵字 可搜尋整學期全部舊公告（如成績比例、評分方式）；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX、文字檔或圖片（.jpg/.png 自動看圖辨識黑板／講義照）（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；members=某門課 TronClass 班級成員名單（key=課名，text=要找的姓名，可多個用空白或頓號分開；留空列全班），回姓名、學號、系級，同學學號／組員資料用它查；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字；本人修過的所有課用 key=mine）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
+        'name':'academic_workflow','description':'brief=近況完整清單（僅學業；一句結論後原樣貼上 text，粗體 ** 與空行照留、不刪項；有 files 才改用 MEDIA:路徑傳圖）；course=某門課（key=課名）的最新公告、開學公告索引、討論區、待辦、尚未開放作業與課程教材，含附件檔名；帶 text=關鍵字 可搜尋整學期全部舊公告（如成績比例、評分方式）；calendar=查學校行事曆（放假、停課、補假、期末考週、彈性週）與每週固定課表（text 可填日期或關鍵字）；attachment=下載某門課作業／公告／討論區／教材的附件（key=課名，text=作業或檔名），回 files 路徑，用 MEDIA:路徑傳給本人；read_attachment=下載並讀取／搜尋附件 PDF、DOCX、文字檔或圖片（.jpg/.png 自動看圖辨識黑板／講義照）（key=課名，text=檔名或貼文名，query=學號或關鍵字）；screenshot=把某門課 TronClass 作業／公告／討論區或實頁（成績頁、測驗頁、教材頁、點名頁）截圖成 PNG（key=課名，text=項目或頁面名稱），回 files 路徑，用 MEDIA:路徑直接傳圖給本人；members=某門課 TronClass 班級成員名單（key=課名，text=要找的姓名，可多個用空白或頓號分開；留空列全班），回姓名、學號、系級，同學學號／組員資料用它查；draft=把本人傳的照片／檔案存成 TronClass 作業草稿（key=課名，text=作業名稱，files=圖片路徑；只存草稿，本人自己按繳交）；transcript=下載官方數位成績單 PDF；enrollment=下載官方數位在學證明 PDF（text 可填英文或學期）；sis=查詢學生資訊平台（key=registration|courses|leave，text=關鍵字；本人修過的所有課用 key=mine）；contact=查詢老師公開 Email；leave_draft=建立請假暫存草稿並自動勾選課程（絕不自動送出）；leave_confirm=僅在本人回覆「確認送出」後，依 key=剛建立的純數字假單編號正式送出；mail_draft=真正寫入 Gmail 草稿匣（帶 to、subject、text=內文、files=附件路徑；只存草稿不寄出，附件過大自動拆封）；status=學業紀錄細節；source=讀原始來源；capture=記下本輪本人學業交代；submit=提交準備產物給協調器驗證。',
         'parameters':{'type':'object','required':['action'],'properties':{
             'action':{'type':'string','enum':['brief','course','calendar','attachment','read_attachment','screenshot','members','draft','transcript','enrollment','sis','contact','leave_draft','leave_confirm','mail_draft','status','source','capture','submit']},
             'key':{'type':'string','description':'course/attachment/read_attachment/screenshot/members/draft：課名；sis：registration|courses|leave|mine（mine=學生資訊平台上本人修過的所有課）；leave_confirm：本次對話剛建立的純數字假單編號'},
