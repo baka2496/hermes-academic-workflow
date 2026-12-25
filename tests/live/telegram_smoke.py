@@ -92,6 +92,22 @@ def files(item):
     return [x for x in ((item.get('source_requirements') or {}).get('attachments') or []) if x.get('name') and not x.get('deleted')]
 
 
+WHEN=re.compile(r'(?:今天|明天)\s?\d\d:\d\d|(?:今天|明天)，|\d\d/\d\d（[一二三四五六日]）')
+
+
+def layout_problem(text,bold):
+    """Why a to-do list is hard to read on a phone, or None: each item is a bold name with its time on the next
+    line, and a blank line before the next item."""
+    if '**' in text:return '粗體符號 ** 直接露出來'
+    bold={b.strip() for b in bold}
+    for block in text.split('\n\n'):
+        lines=[x.strip() for x in block.split('\n')]
+        times=[n for n,line in enumerate(lines) if n and WHEN.match(line)]
+        if len(times)>1:return '項目之間沒有空行：'+lines[times[1]-1]
+        for n in times:
+            if lines[n-1] not in bold:return '項目名稱沒有粗體：'+lines[n-1]
+
+
 def cases(now):
     items=source_items()
     courses=sorted({x['course'] for x in items if x.get('course')})
@@ -141,9 +157,7 @@ def cases(now):
     def brief_sent(r):
         if r['documents']:return '應該用文字回答，卻傳了圖片'
         if '📚' not in r['text']:return '沒有 📚 清單'
-        if '**' in r['text']:return '粗體符號 ** 直接露出來'
-        if len(r['bold'])<2:return '項目名稱沒有粗體'
-        if r['text'].count('・')>=2 and r['text'].count('\n\n')<2:return '項目之間沒有空行，擠成一團'
+        return layout_problem(r['text'],r['bold'])
     result.append(dict(name='近況清單',send='最近有什麼事',expect='text',check=brief_sent))
     # 12/12: "企業資源規劃NEO的密碼" got "use Vault" although the course handout states the default password.
     handout=course_password()

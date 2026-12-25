@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 import hashlib
+import importlib.util
 import json
 import types
 import unittest
@@ -213,6 +214,25 @@ class CardRenderTests(unittest.TestCase):
         transport.send_text('沒有粗體')
         self.assertEqual((sent[0]['text'], sent[0]['entities']), ('標題\n內容', [dict(type='bold', offset=0, length=2)]))
         self.assertNotIn('entities', sent[1])
+
+    def test_live_check_catches_a_cramped_or_unbold_list(self):
+        path = Path(__file__).parent / 'live/telegram_smoke.py'
+        found = importlib.util.spec_from_file_location('telegram_smoke', path)
+        smoke = importlib.util.module_from_spec(found)
+        found.loader.exec_module(smoke)
+        clock = datetime(2026, 12, 7, 8, 0, tzinfo=TAIPEI)
+        active = [dict(key=str(n), course='作業系統', title='作業' + str(n), kind='homework', due_at='2026-12-' + day, confidence='verified')
+                  for n, day in enumerate(('07T12:00:00+08:00', '09T00:00:00+08:00', '17T23:59:00+08:00'))]
+        plain, entities = publisher.styled(publisher.digest_message(active, clock, header='📚 今日學業', shown=5))
+        raw = plain.encode('utf-16-le')
+        bold = [raw[e['offset'] * 2:(e['offset'] + e['length']) * 2].decode('utf-16-le') for e in entities]
+        said = '最近有 3 項待辦。\n\n' + plain
+        self.assertIsNone(smoke.layout_problem(said, bold))
+        # Blank lines elsewhere must not hide two items stuck together, nor bold headings an unbold name.
+        self.assertIn('沒有空行：作業系統｜作業1', smoke.layout_problem(said.replace('\n\n作業系統｜作業1', '\n作業系統｜作業1'), bold))
+        self.assertIn('沒有粗體：作業系統｜作業1', smoke.layout_problem(said, [b for b in bold if '作業1' not in b] + ['接下來']))
+        self.assertIn('**', smoke.layout_problem('**作業**\n今天 12:00', []))
+        self.assertIsNone(smoke.layout_problem('目前沒有待辦。\n\n📚 學業待辦（14 天內）\n14 天內沒有有日期的待辦', []))
 
     def test_utc_midnight_and_urgent_edge_cases(self):
         clock = datetime(2026, 12, 7, 8, 0, tzinfo=TAIPEI)

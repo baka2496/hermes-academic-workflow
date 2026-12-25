@@ -250,6 +250,17 @@ class EveningTests(Case):
         self.assertEqual(self.night(T('27','21:05'))[1],'')
         self.assertEqual(self.digest(T('27','21:10'))[1].texts,[]) # already told
 
+    def test_conflicting_dates_are_explained_and_not_called_unchecked(self):
+        clock=focus.local(T('27','21:00'));base=dict(course='資料庫',kind='homework',due_at=T('28','23:59'))
+        def notes(*rows):
+            plan=dict(day=focus.local(T('28','09:00')).date(),exams=[],classes=[],due=list(rows),off='',calendar_error='')
+            return evening.card(plan,clock,lambda x:publisher._card_due_parts(x,clock),brief.short_course)['notes']
+        conflict=dict(base,title='專題',confidence='needs_check',deadline_conflicts=[T('28','23:59'),T('30','23:59')]);unchecked=dict(base,title='心得',confidence='needs_check')
+        self.assertEqual(notes(conflict),['⚠️ 日期矛盾：請核對原公告'])
+        self.assertEqual(notes(unchecked),['＊待核對：日期讀自公告，請看原文'])
+        self.assertEqual(notes(conflict,unchecked),['⚠️ 日期矛盾：請核對原公告','＊待核對：日期讀自公告，請看原文'])
+        self.assertEqual(notes(dict(base,title='作業',confidence='verified')),[])
+
     def test_holiday_is_said_and_an_empty_day_is_silent(self):
         self.assertEqual(self.night(T('24','21:00'))[1],'**🌙 明天 12/25（五）**\n🎉 行憲紀念日（放假一日），不用上課')
         self.assertEqual(self.night(T('25','21:00')),('nothing_tomorrow','')) # Saturday
