@@ -247,7 +247,7 @@ def doctor(config,workflow,*,probe=True):
     today=datetime.fromisoformat(iso()).date()
     check('timetable',not timetable.get('error') and any(focus.meets(c,today+timedelta(days=n)) for c in timetable.get('courses') or [] for n in range(60)),
         '接下來 60 天的課表讀不到課，前一晚的「明天的安排」不會列上課；更新 shared/annual-schedule/calendar.json 的新學期課表',required=False)
-    check('card_buttons',workflow.get_meta('buttons_ready'),'卡片下面還沒有「做完了」等按鈕；執行 hermes gateway restart 讓機器人載入新版外掛',required=False)
+    check('card_buttons',workflow.get_meta('buttons_ready'),'訊息下面還沒有「做完了」等按鈕；執行 hermes gateway restart 讓機器人載入新版外掛',required=False)
     check('delivery_enabled',config.get('delivery_enabled'),'Telegram 送達尚未啟用；確認 telegram-test 成功後把 delivery_enabled 改為 true',required=False)
     problem=delivery_problem(workflow)
     if config.get('delivery_enabled'):

@@ -13,7 +13,7 @@ from publisher import prepare_digest,prepare_evening,prepare_health,scheduler_ou
 from test_workflow import Transport,fixture_root
 from workflow import AcademicWorkflow
 
-CONFIG={'daily_hour':8,'preparation_enabled':False,'always_send_daily':True,'digest_image':False}
+CONFIG={'daily_hour':8,'preparation_enabled':False,'always_send_daily':True}
 T=lambda day,hhmm:'2026-12-'+day+'T'+hhmm+':00+08:00'
 
 
@@ -81,7 +81,7 @@ class ExamReminderTests(Case):
         self.post('a1','期末考 時間及試場教室',due=T('28','09:10'),quote='12/28(一) 固態物理導論 >>借用ES805、ES806')
         self.digest(T('26','08:00'))
         _,phone=self.digest(T('27','08:00'))
-        self.assertIn('今天、明天\n• 固態物理｜期末考\n  明天 09:10（日期待核對）\n  📍 ES805、ES806',phone.texts[0])
+        self.assertIn('今天、明天\n**固態物理｜期末考**\n明天 09:10・待核對\n📍 ES805、ES806',phone.texts[0])
         self.assertEqual(self.digest(T('27','09:15'))[1].texts,[]) # the morning card was the day-before reminder
         self.assertEqual(self.digest(T('28','03:15'))[1].texts,[]) # never at 03:10
         _,phone=self.digest(T('28','07:00'))
@@ -93,7 +93,7 @@ class ExamReminderTests(Case):
         row=self.rows(T('17','20:00'))[0]
         self.assertEqual((row['title'],focus.when_text(row,focus.local(T('17','20:00')))),('期末考','明天，時間沒公告'))
         text=self.digest(T('18','07:00'))[1].texts[0]
-        self.assertIn('• 國際關係｜期末考\n  今天，時間沒公告（日期待核對）\n  📍 平常 10:10–12:00・ES517',text)
+        self.assertIn('**國際關係｜期末考**\n今天，時間沒公告・待核對\n📍 平常 10:10–12:00・ES517',text)
         self.assertNotIn('24:00',text)
         self.assertEqual(focus.visible(self.rows(T('18','12:30')),focus.local(T('18','12:30'))),[]) # over once that class ended
 
@@ -156,7 +156,7 @@ class ExamReminderTests(Case):
         now=T('16','08:00');clock=focus.local(now);where='📍 平常 10:10–12:00・ES517'
         self.assertIn(where,brief.course(self.w,'國際關係與亞太現勢',now=now,slots=publisher.timetable(self.config,now))['text'])
         self.assertIn(where,publisher.digest_caption(self.rows(now),clock,header='x',shown=5)) # only in 接下來
-        self.assertIn(where,'\n'.join(publisher.digest_message(self.rows(now),clock,header='x',shown=5)))
+        self.assertIn(where,publisher.digest_message(self.rows(now),clock,header='x',shown=5))
         self.assertEqual(publisher.digest_card_spec(self.rows(now),clock,header='x',shown=5)['sections'][0]['items'][0]['place'],where[2:].strip())
 
     def test_explicit_midnight_and_tronclass_midnight_are_kept(self):
@@ -204,7 +204,7 @@ class MergeTests(Case):
     def test_brief_course_view_and_overview_show_the_same_single_line(self):
         self.four_notices()
         built=brief.build(self.config,self.w,now=T('24','21:00'))
-        self.assertEqual(built['text'].count('期末考'),1);self.assertIn('📍 ES805、ES806',built['text'])
+        self.assertEqual(built['text'].count('期末考'),1);self.assertIn('**固態物理｜期末考**\n12/28（一）09:10・待核對\n📍 ES805、ES806',built['text']) # an exam says what time
         self.assertIn('• 期末考｜12/28（一）\n  📍 ES805、ES806',brief.course(self.w,'固態物理導論',now=T('24','21:00'))['text'])
         self.digest(T('25','08:00'))
         overview=(self.w.root/'exports/學業總覽.md').read_text(encoding='utf-8')
@@ -245,12 +245,13 @@ class EveningTests(Case):
         self.post('a1','期末考',due=T('28','09:10'),quote='12/28 ES805');self.homework('h1','作業6',T('29','00:00'))
         state,text=self.night(T('27','21:00'))
         self.assertEqual(state,'prepared')
-        self.assertEqual(text,'🌙 明天 12/28（一）\n📝 考試\n• 固態物理｜期末考\n  09:10（待核對）\n  📍 ES805\n🏫 上課\n• 13:40 體育\n  考試週，有沒有課未確認\n📌 明天截止\n• 作業系統｜作業6\n  24:00 截止')
+        self.assertEqual(text,'**🌙 明天 12/28（一）**\n1 場考試、1 堂課未確認、1 項截止\n📝 考試\n**固態物理｜期末考**\n09:10・待核對\n📍 ES805\n\n'
+            '🏫 上課\n**13:40–15:30｜體育**\n考試週，有沒有課未確認\n📍 平常 PE014 籃球場\n\n📌 明天截止\n**作業系統｜作業6**\n24:00 截止\n\n＊待核對：日期讀自公告，請看原文')
         self.assertEqual(self.night(T('27','21:05'))[1],'')
         self.assertEqual(self.digest(T('27','21:10'))[1].texts,[]) # already told
 
     def test_holiday_is_said_and_an_empty_day_is_silent(self):
-        self.assertEqual(self.night(T('24','21:00'))[1],'🌙 明天 12/25（五）\n🎉 行憲紀念日（放假一日），不用上課')
+        self.assertEqual(self.night(T('24','21:00'))[1],'**🌙 明天 12/25（五）**\n🎉 行憲紀念日（放假一日），不用上課')
         self.assertEqual(self.night(T('25','21:00')),('nothing_tomorrow','')) # Saturday
         self.assertEqual(self.night(T('26','20:55'))[0],'waiting_evening')
 
@@ -268,8 +269,8 @@ class EveningTests(Case):
         self.assertIn('平常有 2 堂課，停課：甲',said(('停課：甲',True),('停課：甲',True)))
 
     def test_partial_suspension_and_ordinary_day(self):
-        self.assertIn('• 18:40 電磁學\n  停課：子夜彌撒晚上停課',self.night(T('23','21:00'))[1])
-        self.assertIn('• 13:40 作業系統\n  📍 BS440',self.night(T('21','21:00'))[1])
+        self.assertIn('**18:40–20:30｜電磁學**\n停課：子夜彌撒晚上停課',self.night(T('23','21:00'))[1])
+        self.assertIn('｜作業系統**\n📍 BS440',self.night(T('21','21:00'))[1])
 
     def test_classes_end_with_the_semester(self):
         self.assertEqual(prepare_evening(self.w,self.config,now='2027-01-17T21:00:00+08:00')['state'],'nothing_tomorrow')
@@ -286,7 +287,7 @@ class EveningTests(Case):
         prepare_evening(self.w,self.config,now=T('27','21:00'));self.w.publish(Down(),now=T('27','21:00'),kinds={'digest'})
         self.assertEqual(self.night(T('27','21:10'))[0],'delivery_backoff')
         text=self.night(T('27','21:35'))[1];self.assertIn('期末考',text)
-        for line in text.splitlines():self.assertLessEqual(publisher.width(line),publisher.PHONE_LINE,line)
+        for line in text.splitlines():self.assertLessEqual(publisher.width(line.replace('**','')),publisher.PHONE_LINE,line)
 
     def test_unreadable_timetable_is_named_not_hidden(self):
         self.config['annual_calendar']=str(self.w.root/'missing.json')
@@ -360,7 +361,7 @@ class ButtonTests(Case):
         _,board=self.tap(board,'晚點提醒',now);said,board=self.tap(board,'作業6',now);self.assertEqual(said,'什麼時候提醒？')
         said,_=self.tap(board,'今晚 8 點',now);self.assertEqual(said,'⏰ 今天 20:00 再提醒：作業系統｜作業6')
         self.assertEqual(self.digest(T('28','18:30'))[1].texts,[]) # its 6-hour reminder waits
-        text=self.digest(T('28','20:00'))[1].texts[0];self.assertTrue(text.startswith('⏰ 你要我提醒的'));self.assertIn('作業6',text)
+        text=self.digest(T('28','20:00'))[1].texts[0];self.assertTrue(text.startswith('**⏰ 你要我提醒的**'));self.assertIn('作業6',text)
         self.assertEqual(self.digest(T('28','20:10'))[1].texts,[])
 
     def test_later_never_falls_at_night_or_after_the_deadline(self):

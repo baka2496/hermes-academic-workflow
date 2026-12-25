@@ -145,6 +145,69 @@ class CardRenderTests(unittest.TestCase):
         res_off = brief.build({'brief_image': False}, workflow, now='2026-12-07T08:00:00+08:00', render_image=True, run=_fake_png_runner)
         self.assertNotIn('files', res_off)
 
+    def test_text_is_the_default_everywhere_and_a_picture_only_on_request(self):
+        # 12/25 the owner: turn the picture into text that is easy to read.
+        def forbidden(*args, **kwargs):
+            raise AssertionError('no picture may be drawn by default')
+        workflow = AcademicWorkflow(fixture_root())
+        workflow.ingest('tronclass', 'homework', [
+            dict(id='h1', kind='homework', title='作業5', course='作業系統', due_at='2026-12-08T12:00:00+08:00', submitted=False, closed=False),
+        ], complete=True)
+        config = {'daily_hour': 8, 'preparation_enabled': False, 'always_send_daily': True}
+        with patch.object(card_render, 'render_card_png', side_effect=forbidden):
+            self.assertNotIn('files', brief.build(config, workflow, now='2026-12-07T08:00:00+08:00', render_image=True))
+            publisher.prepare_digest(workflow, config, now='2026-12-07T08:00:00+08:00')
+            phone = PhotoTransport()
+            workflow.publish(phone, now='2026-12-07T08:00:00+08:00', kinds={'digest'})
+            publisher.prepare_evening(workflow, config, now='2026-12-07T21:00:00+08:00')
+            workflow.publish(phone, now='2026-12-07T21:00:00+08:00', kinds={'digest'})
+        self.assertEqual((len(phone.photos), len(phone.texts)), (0, 2))
+        self.assertIn('**作業系統｜作業5**\n明天 12:00・還有 1 天', phone.texts[0])
+        self.assertTrue(phone.texts[1].startswith('**🌙 明天 12/08（二）**\n📌 明天截止\n**作業系統｜作業5**\n12:00 截止'), phone.texts[1])
+
+    def test_text_says_everything_the_picture_says(self):
+        item = lambda **kw: dict(dict(course='', title='', due_text='', countdown='', tentative=False, conflict=False, kind='upcoming'), **kw)
+        spec = dict(title='📚 今日學業', notes=['＋另有 9 項'], footer_hint='要看全部', sections=[
+            dict(kind='overdue', label='已過期', items=[item(course='普物', title='習題', due_text='12/06（日）24:00 截止', countdown='已過期')]),
+            dict(kind='upcoming', label='接下來', items=[
+                item(course='固態物理', title='期末考', due_text='12/28（一）09:10', tentative=True, place='ES805、ES806'),
+                item(course='資料庫', title='專題', due_text='12/10（四）23:59', conflict=True),
+                item(course='旅遊', title='東京', due_text='12/20｜⚠️紀錄矛盾：日期', conflict=True, conflict_label='紀錄矛盾'),
+                item(title='沒有課名的 **講座**', due_text='日期未確認', countdown='待確認', tentative=True)]),
+            dict(kind='later', label='空的', items=[])])
+        text = card_render.build_card_text(spec)
+        self.assertEqual(text, '\n'.join([
+            '**📚 今日學業**', '⛔ 已過期', '**普物｜習題**', '12/06（日）24:00 截止・已過期', '',
+            '📅 接下來', '**固態物理｜期末考**', '12/28（一）09:10・待核對', '📍 ES805、ES806', '',
+            '**資料庫｜專題**', '12/10（四）23:59・日期矛盾', '',
+            '**旅遊｜東京**', '12/20｜⚠️紀錄矛盾：日期', '',
+            '**沒有課名的 講座**', '日期未確認', '', '＋另有 9 項', '要看全部']))
+        html = card_render.build_card_html(spec)
+        for part in ('普物', '習題', '12/06（日）24:00 截止', '固態物理', 'ES805、ES806', '日期矛盾', '12/20｜⚠️紀錄矛盾：日期', '日期未確認', '＋另有 9 項'):
+            self.assertIn(part, html)
+            self.assertIn(part, text)
+        self.assertEqual(card_render.build_card_text(dict(title='x', empty_text='沒事')), '**x**\n沒事')
+
+    def test_bold_lines_reach_telegram_as_entities_at_the_right_place(self):
+        plain, bold = publisher.styled('**📚 今日學業**\n📅 接下來\n**固態物理｜期末考**\n2**3 不是粗體')
+        self.assertEqual(plain, '📚 今日學業\n📅 接下來\n固態物理｜期末考\n2**3 不是粗體')
+        raw = plain.encode('utf-16-le')  # Telegram counts UTF-16 units; the emoji takes two
+        self.assertEqual([raw[e['offset'] * 2:(e['offset'] + e['length']) * 2].decode('utf-16-le') for e in bold], ['📚 今日學業', '固態物理｜期末考'])
+        plain, bold = publisher.styled('\n'.join(['**' + '長' * 99 + '**'] * 60))
+        self.assertLessEqual(len(plain), 4000)
+        self.assertNotIn('**', plain)
+        self.assertTrue(all(e['offset'] + e['length'] <= len(plain) for e in bold))
+        self.assertEqual(len(publisher.styled('字' * 5000)[0]), 4000)
+
+        transport = publisher.TelegramTransport({})
+        transport._credentials = ('t', '42')
+        sent = []
+        transport.request = lambda method, data, kind='application/json': sent.append(json.loads(data)) or dict(message_id=1)
+        transport.send_text('**標題**\n內容')
+        transport.send_text('沒有粗體')
+        self.assertEqual((sent[0]['text'], sent[0]['entities']), ('標題\n內容', [dict(type='bold', offset=0, length=2)]))
+        self.assertNotIn('entities', sent[1])
+
     def test_utc_midnight_and_urgent_edge_cases(self):
         clock = datetime(2026, 12, 7, 8, 0, tzinfo=TAIPEI)
         active = [
@@ -175,10 +238,10 @@ class CardRenderTests(unittest.TestCase):
         conflict_item = dict(key='u4', course='資料結構', title='期中報告', kind='homework',
                              due_at='2026-12-08T00:00:00+08:00', confidence='verified',
                              deadline_conflicts=['2026-12-08T00:00:00+08:00', '2026-12-10T00:00:00+08:00'])
-        msg_lines = publisher.digest_message(active + [conflict_item], clock, header='⚠️ 期限提醒', shown=5, urgent_keys={'u2'})
-        msg_text = '\n'.join(msg_lines)
+        msg_text = publisher.digest_message(active + [conflict_item], clock, header='⚠️ 期限提醒', shown=5, urgent_keys={'u2'})
         self.assertNotIn('還有 已過期', msg_text)
-        self.assertIn('日期矛盾，待核對', msg_text)
+        self.assertIn('今天 24:00・日期矛盾', msg_text)
+        self.assertIn('**普通物理｜力學習題**\n12/06（日）24:00 截止・已過期', msg_text)  # the old text said 12/07 00:00
         spec_c = publisher.digest_card_spec([conflict_item], clock, header='📚 今日學業', shown=5)
         self.assertEqual([s['kind'] for s in spec_c['sections']], ['upcoming'])
         self.assertEqual(spec_c['sections'][0]['items'][0]['countdown'], '')

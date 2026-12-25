@@ -117,7 +117,7 @@ class DigestContentTests(unittest.TestCase):
         text=transport.texts[0]
         self.assertEqual(text.count('習題'),5)
         self.assertIn('＋另有 2 項',text)
-        self.assertLessEqual(len(text.splitlines()),15)
+        self.assertLessEqual(len([x for x in text.splitlines() if x]),15) # blank lines only separate the items
         self.assertIn('還有 2 天',text)
 
 
@@ -224,7 +224,7 @@ class PhoneDisplayTests(unittest.TestCase):
         # 11/25: titles are never cut with "…"; a long title wraps, the date stays on its own short line.
         self.assertNotIn('…',text);self.assertIn('國際關係｜非常長的作業標題用來測試手機寬度第1份',text)
         for line in text.splitlines():
-            if not line.startswith('• '):self.assertLessEqual(phone_width(line),self.PHONE_LINE,line)
+            if not line.startswith('**'):self.assertLessEqual(phone_width(line),self.PHONE_LINE,line)
 
     def test_daily_digest_sends_no_overview_file(self):
         # 11/19 the owner: the attached 學業總覽.md "不是很有用"; on the phone it is a raw Markdown table.
@@ -439,7 +439,7 @@ class BriefTests(unittest.TestCase):
                 dict(course='量子',title='讀長文',human_state='open'),
                 dict(course='服飾',title='第五次考試',due_at='2026-11-09T15:40:00+08:00',human_state='past_exam')]
         text=self.build(agenda,[])['text']
-        for expected in ('今天16:40＊','＊日期由公告推導，待核對','11/17（二）','11/17（二）24:00','另有 1 項較晚、1 項日期待確認'):self.assertIn(expected,text)
+        for expected in ('今天16:40・待核對','＊待核對：日期讀自公告','11/17（二）・還有 3 天','11/17（二）24:00','另有 1 項較晚、1 項日期待確認'):self.assertIn(expected,text)
         self.assertNotIn('11/18',text) # same 24:00 wording as the daily digest
         self.assertNotIn('第五次考試',text)
         self.assertNotIn('|',text)  # phone format: no table
@@ -453,10 +453,11 @@ class BriefTests(unittest.TestCase):
         text=self.build(agenda,trips)['text']
         self.assertNotIn('…',text)
         lines=text.split(chr(10))
-        self.assertIn('• 國際關係 交期中報告｜11/20（五）',lines)
-        self.assertIn('• 國際關係 收繳期中報告紙本',lines);self.assertIn('  11/20（五）＊',lines) # too wide: date on the next line
+        self.assertEqual(lines[lines.index('**國際關係｜交期中報告**')+1],'11/20（五）・還有 7 天') # the date always has its own line
+        self.assertEqual(lines[lines.index('**國際關係｜收繳期中報告紙本**')+1],'11/20（五）・待核對')
         self.assertIn('日本九州大分直飛來回機票與溫泉五天四夜',text)
-        for line in lines:self.assertLessEqual(phone_width(line),PhoneDisplayTests.PHONE_LINE,line)
+        for line in lines:
+            if not line.startswith('**'):self.assertLessEqual(phone_width(line),PhoneDisplayTests.PHONE_LINE,line) # a long name may wrap, its date never
 
     def test_trips_waiting_for_a_decision_are_never_dropped(self):
         trips=[dict(id='a',title='阿里山兩天一夜看日出（雙人）',status='不符合',user_decision={'status':'pending'},outbound_date='2026-12-19',return_date='2026-12-20'),
@@ -923,7 +924,7 @@ class ClearDigestTests(unittest.TestCase):
         exam=dict(id='e1',kind='exam',title='1116第六次考試',course='中華服飾設計與文化',due_at='2026-11-16T15:40:00+08:00',submitted=False,closed=False)
         _,_,text=self.sent([('tronclass','exam',[exam],True)],'2026-11-16T12:04:00+08:00')
         self.assertIn('中華服飾設計｜1116第六次考試',text)
-        self.assertIn('今天 15:40（還有 3 小時）',text)
+        self.assertIn('今天 15:40・還有 3 小時',text)
         self.assertIn('⏰ 今天、明天',text)
         for line in text.splitlines():self.assertLessEqual(phone_width(line),PhoneDisplayTests.PHONE_LINE,line)
 
@@ -935,7 +936,7 @@ class ClearDigestTests(unittest.TestCase):
         if states.get('115學年度')!=('overdue','needs_check'):self.skipTest('fixture does not mark announcement dates as needs_check: '+str(states))
         self.assertNotIn('運動會',text)
         self.assertNotIn('?',text)
-        self.assertIn('日期待核對',text)
+        self.assertIn('12/04（五）23:59・待核對',text)
 
     def test_midnight_deadline_reads_as_the_day_before(self):
         hw=dict(id='h4',kind='homework',title='作業4',course='作業系統',due_at='2026-12-02T00:00:00+08:00',submitted=False,closed=False)

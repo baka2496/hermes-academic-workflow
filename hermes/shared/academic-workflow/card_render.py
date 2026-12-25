@@ -1,7 +1,8 @@
-"""Render dark-mode mobile-friendly academic summary cards to retina PNG.
+"""Render one academic summary card as phone text (the default) or as a dark-mode retina PNG.
 
 Two roles in one module:
 1. Library (imported by publisher.py / brief.py under runtime_python):
+   - build_card_text(spec) -> the message text; whole lines in "**…**" are bold
    - build_card_html(spec) -> self-contained HTML string (no external assets, JS disabled)
    - render_card_png(config, spec, out_path, *, run=None) -> Path | None
 2. Worker CLI (invoked via tronclass_repo/.venv/Scripts/python.exe which has Playwright):
@@ -28,6 +29,51 @@ SECTION_META = {
     'upcoming': ('#38bdf8', 'rgba(56, 189, 248, 0.14)', 'rgba(56, 189, 248, 0.30)'),
     'later': ('#94a3b8', 'rgba(148, 163, 184, 0.14)', 'rgba(148, 163, 184, 0.28)'),
 }
+
+
+SECTION_ICON = {'overdue': '⛔', 'urgent': '⏰', 'upcoming': '📅', 'later': '🗓️'}
+
+
+def _bold(text):
+    """A whole line in "**…**": publisher.styled makes it bold in pushed messages, Hermes does so in replies."""
+    return '**' + text.replace('*', '') + '**'
+
+
+def _item_text(item):
+    name = '｜'.join(x for x in (str(item.get('course') or '').strip(), str(item.get('title') or '').strip()) if x)
+    due_text = str(item.get('due_text') or '').strip()
+    marks = []
+    if item.get('conflict'):
+        marks.append(str(item.get('conflict_label') or '日期矛盾'))
+    elif item.get('tentative'):
+        marks.append(str(item.get('tentative_label') or '待核對'))
+    marks.append(str(item.get('countdown') or '').strip())
+    # "日期未確認・待核對・待確認" says one thing three times.
+    if '未確認' in (due_text or name):
+        marks = []
+    when = '・'.join(x for x in [due_text] + [m for m in marks if m not in due_text] if x)
+    place = str(item.get('place') or '').strip()
+    return [_bold(name)] + ([when] if when else []) + (['📍 ' + place] if place else [])
+
+
+def build_card_text(spec):
+    """The same card as phone text, 12/25: a bold name, then when, then where, and a blank line between items.
+
+    The first item directly follows the title so that the notification preview already shows it."""
+    head = [_bold(str(spec.get('title') or '今日學業'))]
+    if spec.get('lead'):
+        head.append(str(spec['lead']))
+    blocks = []
+    for sec in spec.get('sections') or []:
+        icon = str(sec.get('icon') or SECTION_ICON.get(sec.get('kind'), '📅'))
+        for n, item in enumerate(sec.get('items') or []):
+            blocks.append(([icon + ' ' + str(sec.get('label') or '')] if n == 0 else []) + _item_text(item))
+    if blocks:
+        blocks[0] = head + blocks[0]
+    else:
+        blocks = [head + ([str(spec['empty_text'])] if spec.get('empty_text') else [])]
+    tail = [str(n) for n in (spec.get('notes') or []) + [spec.get('footer_hint')] if n]
+    return '\n\n'.join('\n'.join(block) for block in blocks + ([tail] if tail else []))
 
 
 def _badge_style(kind):
