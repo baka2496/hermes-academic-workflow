@@ -195,6 +195,7 @@ class CardRenderTests(unittest.TestCase):
         self.assertEqual([raw[e['offset'] * 2:(e['offset'] + e['length']) * 2].decode('utf-16-le') for e in bold], ['📚 今日學業', '固態物理｜期末考'])
         plain, bold = publisher.styled('\n'.join(['**' + '長' * 99 + '**'] * 60))
         self.assertLessEqual(len(plain), 4000)
+        self.assertEqual(publisher.styled('**注意** 請核對 **日期**'), ('**注意** 請核對 **日期**', []))  # not one bold line
         self.assertNotIn('**', plain)
         self.assertTrue(all(e['offset'] + e['length'] <= len(plain) for e in bold))
         self.assertEqual(len(publisher.styled('字' * 5000)[0]), 4000)

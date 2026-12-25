@@ -19,7 +19,7 @@ def styled(text,limit=4000):
     units=lambda part:len(part.encode('utf-16-le'))//2
     lines=[];bold=[];at=0
     for line in text.split('\n'):
-        strong=len(line)>4 and line.startswith('**') and line.endswith('**')
+        strong=len(line)>4 and line.startswith('**') and line.endswith('**') and '**' not in line[2:-2]
         if strong:line=line[2:-2]
         if at+units(line)>limit:
             if at<limit:lines.append(line.encode('utf-16-le')[:2*(limit-at)].decode('utf-16-le','ignore'))

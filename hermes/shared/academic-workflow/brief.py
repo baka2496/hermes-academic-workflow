@@ -19,6 +19,12 @@ TAIPEI=timezone(timedelta(hours=8))
 DONE_TRIP={'已完成','已取消','已結束','已放棄'}
 
 
+def due_label(item,due,clock):
+    """An exam always says what time: "12/28（一）" alone hid that it starts at 09:10."""
+    import focus
+    return focus.when_text(item,clock) if item.get('all_day') or item.get('exam') else when(due,clock)
+
+
 def when(due,clock):
     # TronClass writes "end of 12/01" as 12/02 00:00. The daily digest says 12/01 24:00; this list
     # said 12/02, so the same homework showed two different days (11/25).
@@ -95,8 +101,7 @@ def academic(workflow,clock,days,slots=None):
         # Never guess a countdown or overdue status when the date is unverified or conflicting.
         is_overdue=bool(not tentative and hours<=0)
         near=not conflict and hours>0 and focus.due_day(item)<=tomorrow
-        # An exam always says what time: "12/28（一）" alone hid that it starts at 09:10.
-        shown_when=focus.when_text(item,clock) if item.get('all_day') or item.get('exam') else when(due,clock)
+        shown_when=due_label(item,due,clock)
         cd='' if tentative else ('已過期' if is_overdue else ('還有 '+str(max(1,int(hours)))+' 小時') if hours<24 else ('還有 '+str(int(hours//24))+' 天'))
         # Same rule as the overview table: a date read out of an announcement still needs checking.
         shown.append(dict(due=due,course=course,title=title,name=(course+' ' if course else '')+title,
@@ -427,7 +432,7 @@ def course(workflow,name,*,now=None,announcements=3,query='',slots=None):
             desc_limit=min(1500,max(300,2400//max(1,non_ann)))
             for item in shown_open:
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
-                line='• '+short_title(item.get('title'),title)+'｜'+((focus.when_text(item,clock) if item.get('all_day') else when(due,clock)) if due else '日期待確認')
+                line='• '+short_title(item.get('title'),title)+'｜'+(due_label(item,due,clock) if due else '日期待確認')
                 lines+=[line] if width(line)<=PHONE_LINE else line.split('｜',1)[:1]+['  '+line.split('｜')[-1]]
                 if focus.place_text(item):lines.append('  📍 '+focus.place_text(item))
                 source=raw.get(item['key'],{})

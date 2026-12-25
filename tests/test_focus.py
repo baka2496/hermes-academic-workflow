@@ -205,7 +205,7 @@ class MergeTests(Case):
         self.four_notices()
         built=brief.build(self.config,self.w,now=T('24','21:00'))
         self.assertEqual(built['text'].count('期末考'),1);self.assertIn('**固態物理｜期末考**\n12/28（一）09:10・待核對\n📍 ES805、ES806',built['text']) # an exam says what time
-        self.assertIn('• 期末考｜12/28（一）\n  📍 ES805、ES806',brief.course(self.w,'固態物理導論',now=T('24','21:00'))['text'])
+        self.assertIn('• 期末考｜12/28（一）09:10\n  📍 ES805、ES806',brief.course(self.w,'固態物理導論',now=T('24','21:00'))['text'])
         self.digest(T('25','08:00'))
         overview=(self.w.root/'exports/學業總覽.md').read_text(encoding='utf-8')
         self.assertEqual(overview.count('| 12/28 09:10'),1);self.assertIn('地點 ES805、ES806',overview)
