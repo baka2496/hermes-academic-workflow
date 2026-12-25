@@ -124,6 +124,14 @@ def brief_problem(text,bold):
     return layout_problem(text,bold)
 
 
+def rated(over):
+    """Names of the undated notices that are only counted in the list (or, with over, left out of it)."""
+    db=sqlite3.connect('file:'+(HERMES/'shared/academic-state/academic.db').as_posix()+'?mode=ro',uri=True)
+    try:rows=[json.loads(x[0]) for x in db.execute("select value from metadata where key like 'rating:%'")]
+    finally:db.close()
+    return sorted({x['label'] for x in rows if x.get('label') and bool(x['over'])==over and (over or x['importance']=='optional')})
+
+
 def cases(now):
     items=source_items()
     courses=sorted({x['course'] for x in items if x.get('course')})
@@ -174,6 +182,15 @@ def cases(now):
         if r['documents']:return '應該用文字回答，卻傳了圖片'
         return brief_problem(r['text'],r['bold'])
     result.append(dict(name='近況清單',send='最近有什麼事',expect='text',check=brief_sent))
+    # 12/25: "那個 9 項沒日期到底是什麼". What the list only counts or leaves out must be explained when asked.
+    def explains(names):
+        def check(r):
+            if 'only_if_asked' in r['text'] or 'treated_as_over' in r['text']:return '把內部欄位名稱講出來了'
+            missing=[n for n in names if not any(n[i:i+3] in r['text'] for i in range(len(n)-2))]
+            return '沒講到：'+'、'.join(missing) if missing else None
+        return check
+    if rated(False):result.append(dict(name='近況清單追問有興趣再看',send='有興趣再看的是哪一項',expect='text',check=explains(rated(False))))
+    if rated(True):result.append(dict(name='近況清單追問已經過了',send='哪些你當成已經過了所以沒列',expect='text',check=explains(rated(True))))
     # 12/12: "企業資源規劃NEO的密碼" got "use Vault" although the course handout states the default password.
     handout=course_password()
     if handout:
