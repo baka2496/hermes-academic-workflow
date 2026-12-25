@@ -20,6 +20,19 @@ def from_school_box(row):
     return bool(re.search(r'\+school@',header('Delivered-To'),re.I) or re.search(r'[@.]fju\.edu\.tw\b',header('Resent-From'),re.I))
 
 
+def uids_by_id(mailbox,client,uids):
+    """{message id: uid} as Gmail states it, so that no private mail is opened because of a guessed position."""
+    found={}
+    try:
+        for row in mailbox.imap_result(client.uid('FETCH',b','.join(uids),'(UID X-GM-MSGID)')):
+            line=row[0] if isinstance(row,tuple) else row
+            if not isinstance(line,bytes):continue
+            uid=re.search(rb'\bUID (\d+)',line);number=re.search(rb'\bX-GM-MSGID (\d+)',line)
+            if uid and number:found[number[1].decode()]=uid[1]
+    except Exception:return {}
+    return found
+
+
 def read_bodies(mailbox,client,uids):
     """{message id: row with body}, many per request; whatever is missing is read one by one by the caller."""
     found={}
@@ -46,14 +59,14 @@ def collect(path,header_budget=1000,body_budget=200,course_names=()):
             PROGRESS.update(stage='read_message_headers',batch=offset//100+1,selected=len(selected))
             batch=selected[offset:offset+100]
             rows=mailbox.gmail_fetch(client,batch,'BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE DELIVERED-TO RESENT-FROM)]')
-            # Only a shortcut for reading bodies together: the answer is matched by message id, never by position.
-            if len(rows)==len(batch):uids.update(zip((row['id'] for row in rows),batch))
+            known=len(candidates)
             for row in rows:
                 if from_school_box(row):school.add(row['id'])
                 preview=mailbox.describe_gmail(row,12000)
                 text=preview.get('from','')+' '+preview.get('subject','')+' '+preview.get('body','')
                 if row['id'] in school or re.search(r'fju\.edu\.tw|TronClass|學校|系辦|助教|繳交|作業|期中|期末|課程|實驗報告|專題',text,re.I) or any(name and name in text for name in course_names):
                     candidates.append(row)
+            if len(candidates)>known:uids.update(uids_by_id(mailbox,client,batch))
         # Body-only academic mail is a fixed scan limitation, reported in coverage rather than as a
         # failure; otherwise Gmail could never be marked complete and every digest would warn.
         body_reads=0

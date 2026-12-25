@@ -171,18 +171,25 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
 CONNECTOR='''
 import email,email.policy
 from contextlib import contextmanager
-MAILS=[];CALLS=[];FAIL=set()
+from pathlib import Path
+MAILS=[];FAIL=set()
+def opened(how,uids):
+    with Path(__file__).with_suffix('.opened').open('a') as log:log.write(how+' '+','.join(str(MAILS[int(u)]['id']) for u in uids)+chr(10))
 class Client:
     def select(self,name,readonly=False):return 'OK',[b'1']
+    def uid(self,command,uids,part):
+        if 'uid' in FAIL:raise OSError('closed')
+        rows=[('%d (X-GM-MSGID %s UID %s)'%(int(u)+1,MAILS[int(u)]['id'],u.decode())).encode() for u in uids.split(b',')]
+        return 'OK',rows[::-1] if 'order' in FAIL else rows
 @contextmanager
 def gmail():yield Client(),'student@gmail.com'
 def folder(client,role):return role
 def imap_result(response):return response[1]
 def search(client,*query):return [str(i).encode() for i in range(len(MAILS))]
 def gmail_fetch(client,uids,part):
-    CALLS.append((part,len(uids)))
     whole='HEADER' not in part
     if whole and 'batch' in FAIL:raise OSError('closed')
+    if whole:opened('batch',uids)
     rows=[]
     for uid in uids:
         mail=MAILS[int(uid)]
@@ -194,12 +201,10 @@ def gmail_fetch(client,uids,part):
 def describe_gmail(row,length):
     return dict({k:v for k,v in row.items() if k!='message'},body=row['message'].get_content().strip()[:length])
 def gmail_message(client,message_id):
-    CALLS.append(('one',1))
     if 'one' in FAIL:raise OSError('closed')
-    return whole(message_id)
-def whole(message_id):
-    uid=next(i for i,m in enumerate(MAILS) if m['id']==message_id);keep=set(FAIL);FAIL.clear()
-    try:return gmail_fetch(None,[str(uid).encode()],'BODY.PEEK[]')[0]
+    uid=str(next(i for i,m in enumerate(MAILS) if m['id']==message_id)).encode();keep=set(FAIL);FAIL.clear()
+    opened('one',[uid])
+    try:return gmail_fetch(None,[uid],'BODY.PEEK[]')[0]
     finally:FAIL.update(keep)
 '''
 
@@ -210,34 +215,46 @@ class SchoolBoxTests(unittest.TestCase):
         import collect_mail
         code=CONNECTOR.replace('MAILS=[]','MAILS='+repr(mails),1).replace('FAIL=set()','FAIL=set('+repr(list(fail))+')',1)
         path=fixture_root()/'connector.py';path.write_text(code,encoding='utf-8')
-        return collect_mail.collect(str(path),**budget)
+        try:return collect_mail.collect(str(path),**budget)
+        finally:
+            log=path.with_suffix('.opened')
+            self.opened=[line.split(' ') for line in log.read_text().splitlines()] if log.exists() else []
 
     def mail(self,number,sender,subject,body,school=True,resent=True):
         headers=[('Delivered-To','student+school@gmail.com' if school else 'student@gmail.com')]
-        if school and resent:headers.append(('Resent-From','<400000000@cloud.fju.edu.tw>'))
+        if resent:headers.append(('Resent-From','<400000000@cloud.fju.edu.tw>'))
         return dict(id=str(1000+number),headers=headers+[('From',sender),('To','someone@example.com'),('Subject',subject)],body=body)
 
     def test_outside_sender_to_the_school_address_is_read_and_stored(self):
         mails=[self.mail(1,'Lin <hr@company.example>','Interview slots','Please reply by 1/5.'),
-               self.mail(2,'Lin <hr@company.example>','Interview slots again','Sent to Gmail itself.',school=False),
-               self.mail(3,'Lin <hr@company.example>','Forward without the resent header','Room 3.',resent=False)]
+               self.mail(2,'Lin <hr@company.example>','Interview slots again','Sent to Gmail itself.',school=False,resent=False),
+               self.mail(3,'Lin <hr@company.example>','Forward without the resent header','Room 3.',resent=False),
+               self.mail(4,'Lin <hr@company.example>','Resent to the plain address','Room 4.',school=False)]
         bundle=self.scan(mails)
-        self.assertEqual({m['id'] for m in bundle['gmail']['messages']},{'1001','1003'})
-        self.assertEqual(bundle['gmail']['coverage']['school_box'],2)
+        self.assertEqual({m['id'] for m in bundle['gmail']['messages']},{'1001','1003','1004'})
+        self.assertEqual(bundle['gmail']['coverage']['school_box'],3)
         workflow=AcademicWorkflow(fixture_root());import_mail(workflow,bundle)
         self.assertEqual({(i['title'],i['description']) for i in workflow.inbox_items()},
-            {('Interview slots','Please reply by 1/5.'),('Forward without the resent header','Room 3.')})
+            {('Interview slots','Please reply by 1/5.'),('Forward without the resent header','Room 3.'),
+             ('Resent to the plain address','Room 4.')})
 
     def test_a_month_of_school_mail_is_read_whole(self):
         # Forwarding brings about four mails a day: with 40 bodies the scan was "incomplete" after ten days.
         import json
         mails=[self.mail(n,'elearn@mail.fju.edu.tw','Notice '+str(n),'Body of '+str(n)) for n in range(130)]
-        for fail in ((),('order',),('batch',)):
+        private=[self.mail(500+n,'friend@example.com','Dinner '+str(n),'Private '+str(n),school=False,resent=False) for n in range(90)]
+        mixed=[m for pair in zip(mails,private) for m in pair]+mails[90:]
+        for fail in ((),('order',),('uid',),('batch',)):
             with self.subTest(fail=fail):
-                bundle=self.scan(mails,fail);gmail=bundle['gmail']
+                bundle=self.scan(mixed,fail);gmail=bundle['gmail']
                 self.assertEqual(gmail['errors'],[]);self.assertFalse(gmail['truncated'])
                 self.assertEqual({m['id']:m['body'] for m in gmail['messages']},{str(1000+n):'Body of '+str(n) for n in range(130)})
                 json.dumps(bundle)
+                ways=[how for how,_ in self.opened if how=='one'] or ['batch']
+                self.assertEqual(set(ways),{'one'} if fail in (('uid',),('batch',)) else {'batch'})
+                if ways==['batch']:self.assertEqual(len(self.opened),6)
+                # Nobody's private mail is opened on the way.
+                self.assertEqual({i for _,ids in self.opened for i in ids.split(',')},{m['id'] for m in mails})
 
     def test_a_body_not_reached_this_time_does_not_wipe_the_one_read_before(self):
         mails=[self.mail(n,'elearn@mail.fju.edu.tw','Notice '+str(n),'Due 1/'+str(n+1)) for n in range(4)]
