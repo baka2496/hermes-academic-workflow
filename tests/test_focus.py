@@ -518,8 +518,10 @@ class UndatedTests(Case):
         model=Rater({'課堂公告':('must','今日','補量基本動作'),'分組時段調查':('should','','填分組時段調查'),'校園健走報名':('optional','舉辦日期：115年12月16日','報名校園健走'),'志工招募':('optional','','報名志工')})
         self.assertEqual(rate_undated(self.w,model,now=T('25','08:00')),{'rated':4,'over':1})
         out=self.brief(T('25','09:00'))
-        self.assertEqual(out['text'],'14 天內 1 項，另有 1 項有興趣再看\n\n**作業系統｜作業6**\n12/30（三）・還有 5 天\n\n📝 沒寫期限\n**桌球｜補量基本動作**\n重要\n\n**班級活動｜填分組時段調查**')
+        self.assertEqual(out['text'],'14 天內 1 項，有興趣再看 1 項\n\n**作業系統｜作業6**\n12/30（三）・還有 5 天\n\n📝 沒寫期限\n**桌球｜補量基本動作**\n重要\n\n**班級活動｜填分組時段調查**')
         self.assertEqual([x['title'] for x in out['optional']],['報名志工'])
+        self.homework('h2','作業9','2027-01-20T23:59:00+08:00');first=self.brief(T('25','09:00'))['text'].split('\n')[0]
+        self.assertEqual(first,'14 天內 1 項，較晚 1 項、有興趣再看 1 項');self.assertLessEqual(brief.width(first),brief.PHONE_LINE)
         self.assertEqual(out['treated_as_over'],[dict(course='桌球',title='報名校園健走',why='2026-12-16 就結束了')])
         phone=self.digest(T('25','09:00'))[1];self.assertIn('另有 3 項，',phone.texts[0]) # the finished run no longer counts
         overview=(self.w.root/'exports/學業總覽.md').read_text(encoding='utf-8')

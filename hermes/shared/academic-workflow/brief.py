@@ -234,8 +234,9 @@ def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
     # repeated that line: "這個好像沒有必要".
     late=sum(1 for x in items if x['overdue'])
     optional=[x for x in undated if not x['over'] and x['importance']=='optional']
-    more='、'.join(([str(later)+' 項較晚'] if later else [])+([str(len(optional))+' 項有興趣再看'] if optional else []))
-    lead=(str(days)+' 天內 '+str(len(items)-late)+' 項'+('、過期 '+str(late)+' 項' if late else '') if items else str(days)+' 天內沒有截止項目')+('，另有 '+more if more else '')
+    # Worded to fit one line on the phone; "另有 1 項較晚、1 項有興趣再看" left a single character on the next.
+    more='、'.join((['較晚 '+str(later)+' 項'] if later else [])+(['有興趣再看 '+str(len(optional))+' 項'] if optional else []))
+    lead=(str(days)+' 天內 '+str(len(items)-late)+' 項'+('、過期 '+str(late)+' 項' if late else '') if items else str(days)+' 天內沒有截止項目')+('，'+more if more else '')
     out=dict(text=card_render.build_card_text(dict(spec,title='',lead=lead,empty_text='',footer_hint='',notes=[n for n in spec['notes'] if not n.startswith('＋另有')])),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
         academic_later=later,trips=found,
         # Not in the text; for "那 1 項是什麼" and "哪些你當成過了".

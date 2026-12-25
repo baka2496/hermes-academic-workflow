@@ -440,7 +440,7 @@ class BriefTests(unittest.TestCase):
                 dict(course='服飾',title='第五次考試',due_at='2026-11-09T15:40:00+08:00',human_state='past_exam')]
         text=self.build(agenda,[])['text']
         for expected in ('今天16:40・待核對','11/17（二）・還有 3 天','11/17（二）24:00'):self.assertIn(expected,text)
-        self.assertTrue(text.startswith('14 天內 3 項，另有 1 項較晚\n\n⏰ 今天、明天\n**相對論｜請假和補考**\n'),text)
+        self.assertTrue(text.startswith('14 天內 3 項，較晚 1 項\n\n⏰ 今天、明天\n**相對論｜請假和補考**\n'),text)
         for extra in ('學業待辦（','＊待核對','＋另有'):self.assertNotIn(extra,text) # 12/25 the owner: the first line already says it
         self.assertTrue(text.endswith('📝 沒寫期限\n**量子｜讀長文**\n\n🧳 沒有進行中的旅遊'),text) # 12/25: names, not "9 項沒日期"
         self.assertNotIn('11/18',text) # same 24:00 wording as the daily digest
@@ -594,7 +594,7 @@ class StatusQuestionTests(unittest.TestCase):
         tool=tools['academic_workflow']
         self.assertIn('brief',tool['schema']['parameters']['properties']['action']['enum'])
         text=json.loads(tool['handler']({'action':'brief'}))['text']
-        self.assertIn('14 天內',text);self.assertNotIn('🧳 旅遊',text);self.assertIn('1 項較晚',text)
+        self.assertIn('14 天內',text);self.assertNotIn('🧳 旅遊',text);self.assertIn('較晚 1 項',text)
         hook=ctx.hooks['pre_tool_call']
         self.assertEqual(hook(tool_name='read_file',args={'path':'C:/Users/x/hermes/shared/travel-workflow/opportunities.json'})['action'],'block')
         self.assertEqual(hook(tool_name='read_file',args={'path':'C:/Users/x/hermes/profiles/trip/SOUL.md'})['action'],'block')
