@@ -11,6 +11,7 @@ from datetime import date,datetime,timedelta,timezone
 import hashlib
 import json
 import re
+import unicodedata
 
 TAIPEI=timezone(timedelta(hours=8))
 WEEKDAY='一二三四五六日'
@@ -101,6 +102,45 @@ def _title_day(item):
             return day,quote
         if found:return None
     return None
+
+
+# "每週五" comes back every week, so it names no last day.
+RELATIVE=re.compile(r'(?<!每)(?<!每個)(?:(今天|今日|本日|明天|明日|後天)|(下下|下|本|這)?個?(?:週|周|星期|禮拜)([一二三四五六日天])?)')
+AHEAD={'明天':1,'明日':1,'後天':2}
+
+
+def day_in(quote,written):
+    """The last calendar day a quoted phrase names, read on the day it was written; None when it names none.
+
+    Dates are worked out here, not by the model: it called "本週五" over on the Thursday before."""
+    quote=unicodedata.normalize('NFKC',str(quote or ''));days=[]
+    for m in DATE.finditer(quote):
+        year,month,mark,number,weekday=m.groups()
+        if mark=='.' and not year and not weekday:continue
+        for value in ((int(year)+(1911 if int(year)<1000 else 0),) if year else (written.year,written.year+1)):
+            try:day=date(value,int(month),int(number))
+            except ValueError:continue
+            if not year and not -1<=(day-written).days<=200:continue
+            if weekday and WEEKDAY[day.weekday()]!=weekday.replace('天','日'):continue
+            days.append(day)
+    if days or DATE.search(quote):return max(days,default=None)
+    monday=written-timedelta(days=written.weekday())
+    for m in RELATIVE.finditer(quote):
+        word,week,weekday=m.groups()
+        if word:days.append(written+timedelta(days=AHEAD.get(word,0)));continue
+        if not week and not weekday:continue
+        day=monday+timedelta(days=7*{'下':1,'下下':2}.get(week,0)+(WEEKDAY.index(weekday.replace('天','日')) if weekday else 6))
+        days.append(day+timedelta(days=7) if not week and day<written else day)
+    return max(days,default=None)
+
+
+def same_topic(one,other,course=''):
+    """Whether two titles of a course name the same thing: 運動會報名連結 and 校慶運動會競賽規程, not two 上課公告."""
+    def core(text):
+        text=unicodedata.normalize('NFKC',str(text or '')).replace(str(course or '\n'),' ')
+        return re.sub(r'上課|公告|通知|提醒|須知|說明|時間|地點|注意|事項|報名|期[中末]|考試|作業|[^\u4e00-\u9fffA-Za-z]',' ',text)
+    one,other=core(one),core(other)
+    return any(' ' not in one[n:n+3] and one[n:n+3] in other for n in range(len(one)-2))
 
 
 def normalize(item):

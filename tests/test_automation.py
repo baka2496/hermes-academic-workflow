@@ -440,8 +440,9 @@ class BriefTests(unittest.TestCase):
                 dict(course='服飾',title='第五次考試',due_at='2026-11-09T15:40:00+08:00',human_state='past_exam')]
         text=self.build(agenda,[])['text']
         for expected in ('今天16:40・待核對','11/17（二）・還有 3 天','11/17（二）24:00'):self.assertIn(expected,text)
-        self.assertTrue(text.startswith('14 天內 3 項，另有 1 項較晚、1 項沒日期\n\n⏰ 今天、明天\n**相對論｜請假和補考**\n'),text)
+        self.assertTrue(text.startswith('14 天內 3 項，另有 1 項較晚\n\n⏰ 今天、明天\n**相對論｜請假和補考**\n'),text)
         for extra in ('學業待辦（','＊待核對','＋另有'):self.assertNotIn(extra,text) # 12/25 the owner: the first line already says it
+        self.assertTrue(text.endswith('📝 沒寫期限\n**量子｜讀長文**\n\n🧳 沒有進行中的旅遊'),text) # 12/25: names, not "9 項沒日期"
         self.assertNotIn('11/18',text) # same 24:00 wording as the daily digest
         self.assertNotIn('第五次考試',text)
         self.assertNotIn('|',text)  # phone format: no table

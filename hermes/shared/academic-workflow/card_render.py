@@ -59,17 +59,17 @@ def _item_text(item):
 def build_card_text(spec):
     """The same card as phone text, 12/25: a bold name, then when, then where, and a blank line between items.
 
-    The first item stays near the top so that the notification preview already shows it. A lone "接下來" above
-    the only list says nothing, so it is left out (12/25 the owner: "沒有必要")."""
+    The first item stays near the top so that the notification preview already shows it. "接下來" with nothing
+    above it says nothing, so it is left out (12/25 the owner: "沒有必要")."""
     title = str(spec.get('title', '今日學業') or '')
     head = ([_bold(title)] if title else []) + ([str(spec['lead'])] if spec.get('lead') else [])
     sections = [sec for sec in spec.get('sections') or [] if sec.get('items')]
-    plain = len(sections) == 1 and sections[0].get('kind') == 'upcoming' and not sections[0].get('icon')
+    plain = bool(sections) and sections[0].get('kind') == 'upcoming' and not sections[0].get('icon')
     blocks = []
     for sec in sections:
         icon = str(sec.get('icon') or SECTION_ICON.get(sec.get('kind'), '📅'))
         for n, item in enumerate(sec['items']):
-            blocks.append(([icon + ' ' + str(sec.get('label') or '')] if n == 0 and not plain else []) + _item_text(item))
+            blocks.append(([icon + ' ' + str(sec.get('label') or '')] if n == 0 and not (plain and sec is sections[0]) else []) + _item_text(item))
     if blocks and title and not plain:
         blocks[0] = head + blocks[0]
     elif blocks:

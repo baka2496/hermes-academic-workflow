@@ -66,9 +66,10 @@ TRAVEL_PATH=re.compile(r'travel-workflow|hermes-travel-workflow|profiles[/\\]+tr
 PHONE_FORMAT=('\n手機排版：不要用表格、│ 分欄或三個反引號；一句結論後每項一行「項目｜日期」，下一步最多 4 字，'
               '整行 18 字內避免折行，最多五項；action=brief 的清單例外，照貼全文不刪項。')
 # "最近有什麼事" was answered by picking five items from action=status, which dropped the travel
-# section and the undated/later counts; brief.build is the one complete list for those questions.
+# section and what came later; brief.build is the one complete list for those questions.
 BRIEF_RULE=('問近況（最近／目前有什麼事、重要的事、待辦）時用 action=brief：整則回覆就是原樣貼上它的 text，第一行已經是結論，前後都不要再加開場、標題、說明或建議；'
             '**（粗體）、空行和 📍 都要照留，不要改成項目符號或擠成一段；只有回傳有 files 時，才改成一句結論加單獨一行 MEDIA:路徑 傳圖、不重複貼 text。'
+            '追問「有興趣再看」是哪些、或哪些沒列時，才用回傳的 only_if_asked 回答：optional 是有興趣再看的，treated_as_over 是機器人判斷已經過了的。'
             '不可刪項、不可改日期或狀態、不補清單外事項；有「⚠️紀錄矛盾」要照實請本人確認。問單一事項細節才用 action=status。')
 
 
@@ -258,6 +259,8 @@ def register(ctx):
                 import brief
                 built=brief.build(config,workflow,render_image=True)
                 result={'text':built['text']}
+                asked={k:built[k] for k in ('optional','treated_as_over') if built.get(k)}
+                if asked:result['only_if_asked']=asked
                 if built.get('files'):
                     result['files']=built['files']
                     result['reply']=built.get('reply','')

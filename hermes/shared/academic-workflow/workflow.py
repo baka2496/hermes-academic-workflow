@@ -194,7 +194,7 @@ class AcademicWorkflow:
         import focus
         clock=datetime.fromisoformat(iso(now))
         inbox=self.inbox_items()
-        marks=self.owner_marks()
+        marks=self.owner_marks();ratings=self.meta_items('rating:')
         result=[]
         for raw in inbox:
             item={k:v for k,v in raw.items() if k not in {'annotation','observed_at'}}
@@ -219,6 +219,11 @@ class AcademicWorkflow:
                 if due and due<clock:state='past_exam';next_action='考試時間已過，核對本人實際參加狀態'
                 else:next_action='使用複習材料練習；本人參加考試'
             if item.get('action'):next_action=item['action']
+            # operations.rate_undated: only for a notice without any date, and only for the text it was given.
+            rating=ratings.get('rating:'+item['key']) or {}
+            if state=='open' and not due and item['kind'] in focus.NOTICE and rating.get('revision')==item['source_revision']:
+                item.update(importance=rating['importance'],label=rating.get('label') or '',rating_reason=rating.get('reason') or '',why_over=rating.get('why_over') or '')
+                if rating.get('over'):state='closed';item['moot']=True;next_action='看起來已經過了，不用處理'
             mark=marks.get(item['key']) or marks.get(focus.exam_id(item)) or {}
             if mark.get('state')=='done' and not completed:completed=True;state='completed';next_action='你按了「做完了」'
             elif mark.get('state')=='ignored' and not completed:state='closed';next_action='你按了「不用管」'

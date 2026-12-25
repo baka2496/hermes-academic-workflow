@@ -113,9 +113,14 @@ def layout_problem(text,bold):
 def brief_problem(text,bold):
     """12/25 the owner on a title, a lone "接下來" and closing notes that repeated the first line: "沒有必要"."""
     if not text.startswith('14 天內'):return '第一行不是結論，前面多加了東西'
-    extra=[w for w in ('學業待辦（','＊待核對','＋另有','要看全部') if w in text]
-    if '接下來' in text and not re.search('今天、明天|已過期・|🧳',text):extra.append('接下來')
+    extra=[w for w in ('學業待辦（','＊待核對','＋另有','要看全部','項沒日期') if w in text]
+    # Only a heading line counts (a title may contain the words), and only when no other list stands above it.
+    heading=re.search(r'(?m)^(?:📅\s*)?接下來\s*$',text)
+    if heading and not re.search('今天、明天|已過期・',text[:heading.start()]):extra.append('接下來')
     if extra:return '又出現多餘的標題或說明：'+'、'.join(extra)
+    undated=text.partition('📝 沒寫期限\n')[2].partition('\n\n🧳')[0]
+    for block in filter(None,undated.split('\n\n')):
+        if block.split('\n')[0].strip() not in {b.strip() for b in bold}:return '項目名稱沒有粗體：'+block.split('\n')[0]
     return layout_problem(text,bold)
 
 
