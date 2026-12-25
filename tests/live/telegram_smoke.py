@@ -110,6 +110,15 @@ def layout_problem(text,bold):
         if not times and WHEN.search(block):return '名稱和時間擠在同一行：'+lines[0]
 
 
+def brief_problem(text,bold):
+    """12/25 the owner on a title, a lone "接下來" and closing notes that repeated the first line: "沒有必要"."""
+    if not text.startswith('14 天內'):return '第一行不是結論，前面多加了東西'
+    extra=[w for w in ('學業待辦（','＊待核對','＋另有','要看全部') if w in text]
+    if '接下來' in text and not re.search('今天、明天|已過期・|🧳',text):extra.append('接下來')
+    if extra:return '又出現多餘的標題或說明：'+'、'.join(extra)
+    return layout_problem(text,bold)
+
+
 def cases(now):
     items=source_items()
     courses=sorted({x['course'] for x in items if x.get('course')})
@@ -158,10 +167,7 @@ def cases(now):
     # 12/25: the owner wanted text that is easy to read, not a picture, with a blank line between items.
     def brief_sent(r):
         if r['documents']:return '應該用文字回答，卻傳了圖片'
-        if not r['text'].startswith('14 天內'):return '第一行不是結論，前面多加了東西'
-        extra=[w for w in ('學業待辦（','＊待核對','＋另有','要看全部') if w in r['text']]
-        if extra:return '又出現多餘的標題或說明：'+'、'.join(extra)
-        return layout_problem(r['text'],r['bold'])
+        return brief_problem(r['text'],r['bold'])
     result.append(dict(name='近況清單',send='最近有什麼事',expect='text',check=brief_sent))
     # 12/12: "企業資源規劃NEO的密碼" got "use Vault" although the course handout states the default password.
     handout=course_password()
