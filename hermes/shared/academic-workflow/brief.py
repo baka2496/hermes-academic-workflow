@@ -83,13 +83,14 @@ PHONE_LINE=21 # characters per line in the owner's iPhone Telegram
 
 def academic(workflow,clock,days,slots=None):
     import focus
-    shown,later,undated,overdue=[],0,[],[]
+    shown,later,undated=[],0,[]
     tomorrow=clock.date()+timedelta(days=1)
     for item in focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock):
         if item.get('human_state')!='open':
-            if item.get('human_state')=='overdue' and item.get('due_at'):overdue.append(item)
-            elif item.get('moot'):undated.append(undated_row(item))
-            continue
+            if item.get('moot'):undated.append(undated_row(item))
+            # Late homework was collected here but never shown, while the daily digest did list it. Same rule now:
+            # a confirmed date, at most a week ago.
+            if item.get('human_state')!='overdue' or not item.get('due_at') or not focus.visible([item],clock):continue
         if not item.get('due_at'):undated.append(undated_row(item));continue
         due=datetime.fromisoformat(item['due_at'])
         if due-clock>timedelta(days=days):later+=1;continue
@@ -234,9 +235,10 @@ def build(config,workflow,*,now=None,days=14,render_image=False,run=None):
     # repeated that line: "這個好像沒有必要".
     late=sum(1 for x in items if x['overdue'])
     optional=[x for x in undated if not x['over'] and x['importance']=='optional']
-    # Worded to fit one line on the phone; "另有 1 項較晚、1 項有興趣再看" left a single character on the next.
+    # Worded to fit one line on the phone, or broken where it reads well: a single character used to wrap.
     more='、'.join((['較晚 '+str(later)+' 項'] if later else [])+(['有興趣再看 '+str(len(optional))+' 項'] if optional else []))
-    lead=(str(days)+' 天內 '+str(len(items)-late)+' 項'+('、過期 '+str(late)+' 項' if late else '') if items else str(days)+' 天內沒有截止項目')+('，'+more if more else '')
+    lead=(str(days)+' 天內 '+str(len(items)-late)+' 項'+('、過期 '+str(late)+' 項' if late else '') if items else str(days)+' 天內沒有截止項目')
+    if more:lead+=('，' if width(lead+'，'+more)<=PHONE_LINE else '\n')+more
     out=dict(text=card_render.build_card_text(dict(spec,title='',lead=lead,empty_text='',footer_hint='',notes=[n for n in spec['notes'] if not n.startswith('＋另有')])),academic=[{k:v for k,v in x.items() if k!='due'} for x in items],
         academic_later=later,trips=found,
         # Not in the text; for "那 1 項是什麼" and "哪些你當成過了".
@@ -446,7 +448,7 @@ def course(workflow,name,*,now=None,announcements=3,query='',slots=None):
                 author=(post.get('source_requirements') or {}).get('author') or (post.get('source_ref') or {}).get('author') or '未確認'
                 lines.append('• '+stamp+' '+short_title(post.get('title'),title)+'（發文者：'+str(author)+'）')
                 for file in files_of(post):lines.append('  📎 '+file['name'])
-        open_items=[x for x in focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock) if x.get('course')==title and x.get('human_state')=='open']
+        open_items=[x for x in focus.visible(focus.tidy(workflow.agenda(now=clock.isoformat()),slots=slots,now=clock),clock) if x.get('course')==title and x.get('human_state') in {'open','overdue'}]
         if open_items:
             lines.append('📝 待辦')
             shown_open=sorted(open_items,key=lambda x:x.get('due_at') or '9999')[:5]
@@ -454,7 +456,7 @@ def course(workflow,name,*,now=None,announcements=3,query='',slots=None):
             desc_limit=min(1500,max(300,2400//max(1,non_ann)))
             for item in shown_open:
                 due=datetime.fromisoformat(item['due_at']) if item.get('due_at') else None
-                line='• '+(not due and item.get('label') or short_title(item.get('title'),title))+'｜'+(due_label(item,due,clock) if due else '沒寫期限')
+                line='• '+(not due and item.get('label') or short_title(item.get('title'),title))+'｜'+(due_label(item,due,clock)+('・已過期' if item.get('human_state')=='overdue' else '') if due else '沒寫期限')
                 lines+=[line] if width(line)<=PHONE_LINE else line.split('｜',1)[:1]+['  '+line.split('｜')[-1]]
                 if focus.place_text(item):lines.append('  📍 '+focus.place_text(item))
                 source=raw.get(item['key'],{})

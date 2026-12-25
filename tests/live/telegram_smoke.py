@@ -132,6 +132,13 @@ def rated(over):
     return sorted({x['label'] for x in rows if x.get('label') and bool(x['over'])==over and (over or x['importance']=='optional')})
 
 
+def named(name,text):
+    """Whether a reply mentions this item: its whole name, or most of it when reworded. Three shared characters
+    were not enough, two sign-ups share 報名."""
+    pairs=[name[i:i+2] for i in range(len(name)-1)]
+    return name in text or len(name)>3 and 3*sum(x in text for x in pairs)>=2*len(pairs)
+
+
 def cases(now):
     items=source_items()
     courses=sorted({x['course'] for x in items if x.get('course')})
@@ -185,11 +192,13 @@ def cases(now):
     # 12/25: "那個 9 項沒日期到底是什麼". What the list only counts or leaves out must be explained when asked.
     def explains(names):
         def check(r):
+            if r['documents']:return '應該用文字回答，卻傳了檔案'
+            if '**' in r['text']:return '粗體符號 ** 直接露出來'
             if 'only_if_asked' in r['text'] or 'treated_as_over' in r['text']:return '把內部欄位名稱講出來了'
-            missing=[n for n in names if not any(n[i:i+3] in r['text'] for i in range(len(n)-2))]
+            missing=[n for n in names if not named(n,r['text'])]
             return '沒講到：'+'、'.join(missing) if missing else None
         return check
-    if rated(False):result.append(dict(name='近況清單追問有興趣再看',send='有興趣再看的是哪一項',expect='text',check=explains(rated(False))))
+    if rated(False):result.append(dict(name='近況清單追問有興趣再看',send='有興趣再看的是哪些',expect='text',check=explains(rated(False))))
     if rated(True):result.append(dict(name='近況清單追問已經過了',send='哪些你當成已經過了所以沒列',expect='text',check=explains(rated(True))))
     # 12/12: "企業資源規劃NEO的密碼" got "use Vault" although the course handout states the default password.
     handout=course_password()

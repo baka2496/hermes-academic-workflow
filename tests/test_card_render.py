@@ -238,6 +238,9 @@ class CardRenderTests(unittest.TestCase):
         self.assertIn('沒有項目名稱', smoke.layout_problem('作業1\n\n今天 12:00', ['作業1']))
         self.assertIn('擠在同一行', smoke.layout_problem('14 天內 1 項\n\n作業1・今天 12:00', []))
         self.assertIsNone(smoke.layout_problem('14 天內沒有截止項目', []))
+        self.assertTrue(smoke.named('問卷', '有興趣再看：問卷'))
+        self.assertTrue(smoke.named('報名校園健走活動', '校園健走活動（12/16 結束）'))
+        self.assertFalse(smoke.named('報名校園健走', '有興趣再看：報名趣味賽'))
         good = '14 天內 1 項\n\n甲｜作業\n12/28（一）・還有 3 天'
         self.assertIsNone(smoke.brief_problem(good, ['甲｜作業']))
         self.assertIsNone(smoke.brief_problem(good.replace('\n\n', '\n\n⏰ 今天、明天\n乙\n今天 12:00\n\n📅 接下來\n'), ['甲｜作業', '乙']))

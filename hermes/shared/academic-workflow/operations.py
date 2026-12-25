@@ -152,6 +152,7 @@ optional＝自願參加、有興趣才需要、純加分活動、購買、招生
 last_day_quote＝原文裡看得出「最後哪一天做還有意義」的那一小段，逐字照抄，例如「活動日期：115年12月16日」「本週五」「下禮拜」。
 - 可以抄 title、description；自己沒寫時，也可以抄 related（同一門課講同一個活動的其他公告）的 text 或 date，例如報名連結沒寫期限，但競賽規程寫了報名到哪一天。只抄，不要自己換算日期。
 - 報名某個活動卻沒寫報名期限時，抄活動日期：活動辦完就不用報了。
+- 有好幾個期限時（例如不同項目分開截止），抄最晚的那一個。
 - 沒有這種字、不確定、或日期講的是別件事，填空字串。一封信列了很多件不同的事，也填空字串。
 label＝task 的短名稱，16 字內的繁體中文，讓人不看原文就懂。原文點名的活動、表單或別的科目要寫出來（例：填「普通化學實驗」時段調查 → 填普通化學實驗時段調查）。course 欄的課名已經另外顯示，不要重複；不要寫日期或「公告」，不要加原文沒有的內容。一封信列了很多件事時，寫整封信在講什麼。
 reason＝20 字內，為什麼重要或不重要。
@@ -210,25 +211,32 @@ def rate_undated(workflow,model,*,now=None,limit=8):
         return dict(key=row['key'],kind=row.get('kind'),course=row.get('course'),task=row.get('action') or row.get('title'),title=row.get('title'),
             description=str(inbox[row['key']].get('description') or '')[:2500],written_on=written(row) and written(row).isoformat(),related=related[:8])
     def ask(some):
-        given={x['key']:(x,about(x)) for x in some}
+        # Numbered 1, 2, 3 for the model: two sign-ups whose real keys differ in a few digits got each other's answer.
+        given={str(n):(x,dict(about(x),key=str(n))) for n,x in enumerate(some,1)}
         answer=model.json(RATING,dict(today=day,items=[x for _,x in given.values()]))
-        values={x.get('key'):dict(x) for x in answer.get('items',[]) if isinstance(x,dict)}
+        values={str(x.get('key')):dict(x) for x in answer.get('items',[]) if isinstance(x,dict)}
         if set(values)!=set(given):raise ValueError('Incomplete rating response')
         for key,value in values.items():
             if value.get('importance') not in IMPORTANCE:raise ValueError('Invalid rating')
-            row,source=given[key];said=str(value.get('last_day_quote') or '');quote=plain(said);last=None
+            row,source=given[key];said=str(value.get('last_day_quote') or '');last=None
             # First live run: an optional purchase came back as an important report, in the words of another notice.
             # An answer whose name is not made of this notice's own words is about something else: drop all of it.
             label=re.sub(r'[*\s]+',' ',str(value.get('label') or '')).strip();pairs=[plain(label)[n:n+2] for n in range(len(plain(label))-1)]
             own=plain(' '.join(str(source[k] or '') for k in ('task','title','description')))
-            value['label']=label;value['sound']=bool(pairs) and 3*sum(x in own for x in pairs)>=len(pairs)
+            share=lambda text:sum(x in text for x in pairs)/len(pairs) if pairs else 0
+            other=plain(' '.join(str(x[k] or '') for x in source['related'] for k in ('title','text')))
+            # A notice in English shares no characters with its Chinese name; there, only another notice's words tell.
+            foreign=len(re.findall(r'[\u4e00-\u9fff]',own))<len(re.findall(r'[A-Za-z]{2,}',str(source['title'] or '')+' '+str(source['description'] or '')))
+            value['label']=label;value['sound']=bool(pairs) and (share(own)>=1/3 or foreign and share(other)<1/3)
             # Read against the day of the notice the words stand in; words found nowhere are no evidence.
             places=[(source['title'],source['written_on']),(source['description'],source['written_on'])]+[(x[k],x['written_on'] or source['written_on']) if k=='date' else (x[k],x['written_on']) for x in source['related'] for k in ('text','date')]
-            found=next((base for text,base in places if quote and base and quote in plain(text)),None)
+            # Two sentences may come back joined, without the "（二）" between them: each must stand in the same text.
+            parts=[x for x in map(plain,re.split(r'[。；;\n]',said)) if x]
+            found=next((base for text,base in places if parts and base and all(x in plain(text) for x in parts)),None)
             if found and written(row):last=focus.day_in(said,datetime.fromisoformat(found).date())
             if second_chance(row):last=None
             value['last_day']=last.isoformat() if value['sound'] and last and last>=written(row) else None
-        return values
+        return {given[n][0]['key']:value for n,value in values.items()}
     past=lambda value:bool(value and value['last_day'] and value['last_day']<day)
     try:
         values=ask(rows)

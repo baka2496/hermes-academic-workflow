@@ -104,8 +104,8 @@ def _title_day(item):
     return None
 
 
-# "每週五" comes back every week, so it names no last day.
-RELATIVE=re.compile(r'(?<!每)(?<!每個)(?:(今天|今日|本日|明天|明日|後天)|(下下|下|上上|上|本|這)?個?(?:週|周|星期|禮拜)([一二三四五六日天])?)')
+# "每週五" comes back every week, so it names no last day; 原則上週五 and 線上週三 are not last week.
+RELATIVE=re.compile(r'(?<!每)(?<!每個)(?:(今天|今日|本日|明天|明日|後天)|(下下|(?<![以線如底])下|(?<![早晚線堂則本以加馬際實路])上上?|本|這)?個?(?:週|周|星期|禮拜)([一二三四五六日天])?)')
 AHEAD={'明天':1,'明日':1,'後天':2}
 
 
@@ -139,7 +139,8 @@ def same_topic(one,other,course=''):
     def core(text):
         text=unicodedata.normalize('NFKC',str(text or '')).replace(str(course or '\n'),' ')
         # 海文課 for 海洋文化 is the course's own nickname, not a topic: it tied two unrelated notices together.
-        text=re.sub(r'([^\s\d]{1,3})課',lambda m:' ' if all(c in str(course) for c in m.group(1)) else m.group(0),text)
+        own=''.join(set(re.findall(r'[\u4e00-\u9fff]',str(course or ''))))
+        if own:text=re.sub('['+own+']{1,3}課',' ',text)
         return re.sub(r'上課|公告|通知|提醒|須知|說明|時間|地點|注意|事項|報名|期[中末]|考試|作業|[^\u4e00-\u9fffA-Za-z]',' ',text)
     one,other=core(one),core(other)
     return any(' ' not in one[n:n+3] and one[n:n+3] in other for n in range(len(one)-2))
